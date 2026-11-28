@@ -168,8 +168,7 @@ func sameRepository(repo, remote string) bool {
 	}
 	if project.host != "" {
 		return project.scheme == origin.scheme && strings.EqualFold(project.host, origin.host) &&
-			project.port == origin.port && project.user == origin.user &&
-			repositoryPath(project.scheme, project.path) == repositoryPath(origin.scheme, origin.path)
+			project.port == origin.port && project.user == origin.user && project.path == origin.path
 	}
 	// A project recorded as a repository slug has no transport path.
 	projectSlug, originSlug := repositorySlug(project.path), repositorySlug(origin.path)
@@ -185,18 +184,6 @@ func sameRepository(repo, remote string) bool {
 
 func repositorySlug(path string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(path, "/"), ".git")
-}
-
-func repositoryPath(scheme, path string) string {
-	switch scheme {
-	case "http", "https", "ssh", "git":
-		stem, ok := strings.CutSuffix(path, ".git")
-		if ok && stem != "" && !strings.HasSuffix(stem, "/") &&
-			!(strings.HasPrefix(stem, "~") && !strings.Contains(stem, "/")) {
-			return stem
-		}
-	}
-	return path
 }
 
 type repositoryLocation struct {

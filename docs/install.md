@@ -97,7 +97,9 @@ Open your checkout and run `openplexer join`. Paste the link from your lead at t
 
 Join shows `policy: verified` and the current policy version. You can sync again with `openplexer policy sync` after your lead publishes your role. If join reports `pending_approval`, confirm the public invite ID with your lead. Run join again with the same link after approval.
 
-Join offers portable hooks when the Git origin matches the project repository. Review and trust each hook in your agent before use. It also offers to install and start the login service. With standard input, join prints the commands for later. Use `--install-hook` to install both supported hooks for a matching checkout. Use `--install-service` to start the service on macOS or Linux.
+Join offers portable hooks when the Git origin matches the project repository. If the project uses a remote URL, the origin path must match, including any `.git` suffix. Git can serve `demo` and `demo.git` as separate repositories. Review and trust each hook in your agent before use.
+
+Join also offers to install and start the login service. With standard input, join prints the commands for later. Use `--install-hook` to install both supported hooks for a matching checkout. Use `--install-service` to start the service on macOS or Linux.
 
 Use `--project-root <dir>` to select a checkout and `--home <dir>` to choose the home. If you abandon an unfinished join, run `openplexer join --discard-pending` for that checkout. If the home is already in place and awaits registration, rerun join with the same link. [Invite link format](hub.md#invite-links)
 
