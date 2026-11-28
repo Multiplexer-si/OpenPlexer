@@ -76,7 +76,7 @@ func serviceTestHome(t *testing.T, home string) {
 	})
 }
 
-func holdServiceTestRoom(t *testing.T, home string, pid int, mode string) {
+func holdServiceTestRoom(t *testing.T, home string, pid int, mode string) *os.File {
 	t.Helper()
 	file, err := lockRoom(home)
 	if err != nil {
@@ -89,6 +89,7 @@ func holdServiceTestRoom(t *testing.T, home string, pid int, mode string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { lease.Close() })
+	return lease
 }
 
 func TestServiceCaseAlias(t *testing.T) {
@@ -490,6 +491,15 @@ func TestServiceReinstallRejectsForegroundWithReusedPID(t *testing.T) {
 }
 
 func TestServiceReinstallRejectsLegacyForegroundPIDCollision(t *testing.T) {
+	testServiceReinstallLegacyForegroundPIDCollision(t, false)
+}
+
+func TestServiceReinstallRejectsLegacyForegroundPIDCollisionDuringHeartbeat(t *testing.T) {
+	testServiceReinstallLegacyForegroundPIDCollision(t, true)
+}
+
+func testServiceReinstallLegacyForegroundPIDCollision(t *testing.T, heartbeat bool) {
+	t.Helper()
 	for _, platform := range []string{"darwin", "linux"} {
 		t.Run(platform, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -511,24 +521,46 @@ func TestServiceReinstallRejectsLegacyForegroundPIDCollision(t *testing.T) {
 				t.Fatal(err)
 			}
 			pid := os.Getpid()
-			holdServiceTestRoom(t, s.Home, pid, daemonForeground)
+			lease := holdServiceTestRoom(t, s.Home, pid, daemonForeground)
 
+			var running, stopped, owner serviceCall
 			if platform == "darwin" {
-				runner.calls = []serviceCall{{
-					args: []string{"launchctl", "print", s.domain + "/" + s.Name},
-					out:  fmt.Sprintf("state = running\npid = %d\n", pid),
-				}, servicePIDOwner(s, pid, "com.apple.Terminal")}
+				args := []string{"launchctl", "print", s.domain + "/" + s.Name}
+				running = serviceCall{args: args, out: fmt.Sprintf("state = running\npid = %d\n", pid)}
+				stopped = serviceCall{args: args, out: "state = not running\n"}
+				owner = servicePIDOwner(s, pid, "com.apple.Terminal")
 			} else {
-				runner.calls = []serviceCall{{
-					args: missingUnit(s.Name).args,
-					out:  fmt.Sprintf("LoadState=loaded\nActiveState=active\nMainPID=%d\nUnitFileState=enabled\n", pid),
-				}, servicePIDOwner(s, pid, "app-terminal.scope")}
+				args := missingUnit(s.Name).args
+				running = serviceCall{args: args, out: fmt.Sprintf("LoadState=loaded\nActiveState=active\nMainPID=%d\nUnitFileState=enabled\n", pid)}
+				stopped = serviceCall{args: args, out: "LoadState=loaded\nActiveState=inactive\n"}
+				owner = servicePIDOwner(s, pid, "app-terminal.scope")
+			}
+			runner.calls = []serviceCall{running, owner}
+			if heartbeat {
+				runner.calls = []serviceCall{running, stopped}
+				runner.onSuccess = func([]string) {
+					runner.onSuccess = nil
+					activity, err := ReadDaemonActivity(s.Home)
+					if err != nil {
+						t.Fatal(err)
+					}
+					// The daemon replaces its activity file but keeps the Room lock.
+					activity.HeartbeatAt = time.Now().UTC()
+					next, err := activity.publish(s.Home)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { next.Close() })
+					if err := lease.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			if err := s.Install(binary); err == nil || !strings.Contains(err.Error(), "stop the foreground openplexer daemon") {
 				t.Fatalf("reinstall missed the foreground Room lock: %v", err)
 			}
 			if len(runner.calls) != 0 {
-				t.Fatal("reinstall skipped the manager ownership check")
+				t.Fatal("reinstall skipped a manager query")
 			}
 			if string(readFile(t, s.path)) != legacy {
 				t.Fatal("reinstall rewrote the legacy definition")
