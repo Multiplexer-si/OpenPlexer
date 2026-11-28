@@ -262,7 +262,7 @@ Expect:
 
 ```text
 policy: verified
-detail: version 2 of project prj-demo, confirmed <time>
+detail: version 2 of project prj-demo
 hub confirmed at: <time>
 maximum policy age: 5m0s
 member: mem-ana, with the role dev

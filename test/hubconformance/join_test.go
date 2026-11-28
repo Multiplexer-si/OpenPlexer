@@ -179,6 +179,10 @@ func (f *fixture) join(t *testing.T) {
 	f.call(t, post, invitePath+"/"+first.Invite.ID+"/approve", f.lead, "", 200)
 	mustReport(t, checkout.join(t, 0, f.origin, first.Code, fp), "project: "+id, "member: "+member,
 		"hub role: member", "policy: verified", fmt.Sprintf("policy version: %d\n", version), "no policy role yet")
+	row, found := f.memberRow(t, id, member)
+	if !found || row.LastPolicyFetchAt == nil || row.PolicyVersion == nil || *row.PolicyVersion != int64(version) {
+		t.Fatal("the initial join did not record its policy fetch")
+	}
 	mustReport(t, checkout.run(t, 5, "", "policy", "check", "write", "src/main.go"), "deny:")
 	mustReport(t, checkout.run(t, 0, "", "join", "--discard-pending"), "no pending join")
 
@@ -192,7 +196,7 @@ func (f *fixture) join(t *testing.T) {
 			"roles":{"developer":{"read":[],"write":["source"],"exec":[]}},"members":%s}`, id, jsonString(repo), version, membership)
 	}
 	f.call(t, put, policyPath, f.lead, repoBundle(version+1, true), 200)
-	mustReport(t, checkout.run(t, 0, "", "policy", "sync"), "policy: verified", fmt.Sprintf("version %d ", version+1),
+	mustReport(t, checkout.run(t, 0, "", "policy", "sync"), "policy: verified", fmt.Sprintf("\ndetail: version %d of project %s\nhub confirmed at: ", version+1, id),
 		"member: "+member+", with the role developer")
 	mustReport(t, checkout.join(t, 0, f.origin, first.Code, fp), fmt.Sprintf("policy version: %d\n", version+1),
 		"policy role: developer", `write grants: ["source"]`)
