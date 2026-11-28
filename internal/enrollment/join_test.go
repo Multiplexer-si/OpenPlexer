@@ -670,6 +670,33 @@ func TestJoinChecksUnicodeHomeAliasesBeforeContactingHub(t *testing.T) {
 	}
 }
 
+func TestJoinRejectsDanglingRegisteredHomeReferentBeforeContactingHub(t *testing.T) {
+	f := newJoinFixture(t)
+	parent := t.TempDir()
+	registered := filepath.Join(parent, "registered")
+	if err := os.Mkdir(registered, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := projects.Register(f.req.UserHome, t.TempDir(), registered, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(registered, filepath.Join(parent, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	f.req.Home = filepath.Join(parent, "destination")
+	if err := os.Symlink(f.req.Home, registered); err != nil {
+		t.Fatal(err)
+	}
+	f.invite("new-member", false)
+	f.before = func(*http.Request) { t.Fatal("join contacted the hub for a guarded symlink destination") }
+	if _, err := f.join(nil); err == nil || !strings.Contains(err.Error(), "the home conflicts with another registered checkout") {
+		t.Fatal("join did not report a conflict with the registered home")
+	}
+	if _, err := os.Lstat(f.req.Home); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("join created the guarded destination")
+	}
+}
+
 func TestJoinWithUnrelatedRegisteredHomeReplacedByFile(t *testing.T) {
 	f := newJoinFixture(t)
 	brokenRoot, brokenHome := t.TempDir(), t.TempDir()

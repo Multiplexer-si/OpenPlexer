@@ -141,7 +141,7 @@ func (j JoinLock) HomePath(home string) (string, error) {
 }
 
 func plannedPath(path string) (string, error) {
-	plan, err := planPath(path)
+	plan, err := planPath(path, false)
 	return plan.path, err
 }
 
@@ -150,7 +150,7 @@ type pathPlan struct {
 	info           fs.FileInfo
 }
 
-func planPath(path string) (pathPlan, error) {
+func planPath(path string, allowRegularFile bool) (pathPlan, error) {
 	if !filepath.IsAbs(path) {
 		cwd, err := os.Getwd()
 		if err != nil {
@@ -158,7 +158,7 @@ func planPath(path string) (pathPlan, error) {
 		}
 		path = cwd + string(filepath.Separator) + path
 	}
-	if canonical, info, err := Directory(path); err == nil || !errors.Is(err, fs.ErrNotExist) {
+	if canonical, info, err := stablePath(path, allowRegularFile); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		return pathPlan{canonical, canonical, info}, err
 	}
 	path = strings.TrimRightFunc(path, func(r rune) bool { return r < 256 && os.IsPathSeparator(uint8(r)) })
@@ -170,7 +170,7 @@ func planPath(path string) (pathPlan, error) {
 	if name == "." || name == ".." {
 		return pathPlan{}, errors.New("the home path cannot be resolved")
 	}
-	plan, err := planPath(parent)
+	plan, err := planPath(parent, false)
 	if err != nil {
 		return pathPlan{}, err
 	}
@@ -386,16 +386,15 @@ func overlapsJoinHome(a, b string, registered bool) (bool, error) {
 	if overlaps(a, b) {
 		return true, nil
 	}
-	left, err := planPath(a)
+	// A regular file replacing a registered home still guards its resolved path.
+	left, err := planPath(a, registered)
 	if err != nil {
-		// A broken registry entry still claims its recorded path. It has
-		// no stable directory to compare with an unrelated destination.
 		if registered {
-			return false, nil
+			return true, nil
 		}
 		return false, err
 	}
-	right, err := planPath(b)
+	right, err := planPath(b, false)
 	if err != nil {
 		return false, err
 	}
