@@ -723,6 +723,56 @@ func TestJoinWithUnrelatedRegisteredHomeReplacedByFile(t *testing.T) {
 	}
 }
 
+func TestJoinRetriesPendingHomeWithUnicodeAlias(t *testing.T) {
+	f := newJoinFixture(t)
+	parent, err := projects.CanonicalPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(parent, "Caf\u00e9", "D\u00e9mo")
+	alias := filepath.Join(parent, "CAFE\u0301", "De\u0301mo")
+	if err := os.MkdirAll(original, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, aliasErr := os.Stat(alias)
+	if aliasErr != nil && !errors.Is(aliasErr, os.ErrNotExist) {
+		t.Fatal(aliasErr)
+	}
+	if err := os.Rename(filepath.Dir(original), filepath.Join(parent, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	f.req.Home = original
+	invite := f.invite("new-member", true)
+	if result, err := f.join(nil); err != nil || result.PendingID != invite.ID {
+		t.Fatal("could not reserve the home pending approval")
+	}
+
+	f.before = func(*http.Request) { t.Fatal("join contacted the hub for a different pending home") }
+	for _, different := range []string{filepath.Dir(original), filepath.Join(original, "child"), filepath.Join(alias, "child")} {
+		f.req.Home = different
+		if _, err := f.join(nil); err == nil || !strings.Contains(err.Error(), "a pending join reserves a different home") {
+			t.Fatal("retry did not reject a different home")
+		}
+	}
+	f.req.Home = alias
+	if aliasErr != nil {
+		if _, err := f.join(nil); err == nil || !strings.Contains(err.Error(), "a pending join reserves a different home") {
+			t.Fatal("retry did not reject a distinct Unicode spelling")
+		}
+		return
+	}
+	f.before = nil
+	if result, err := f.join(nil); err != nil || result.PendingID != invite.ID || f.redeems != 2 {
+		t.Fatalf("retry with a Unicode alias did not return the original pending approval: %v", err)
+	}
+	if _, err := f.store.ApproveInvite(invite.ID); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.join(nil); err != nil || result.Home != original || result.Status.State != daemon.Verified {
+		t.Fatalf("retry with a Unicode alias returned home %q, policy %s, error %v", result.Home, result.Status.State, err)
+	}
+}
+
 func joinCaseFixture(t *testing.T) (parent string, insensitive bool) {
 	t.Helper()
 	base := t.TempDir()

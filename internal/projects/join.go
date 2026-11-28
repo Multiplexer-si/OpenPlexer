@@ -383,7 +383,16 @@ func overlaps(a, b string) bool {
 }
 
 func overlapsJoinHome(a, b string, registered bool) (bool, error) {
-	if overlaps(a, b) {
+	return compareJoinHomes(a, b, registered, true)
+}
+
+// SameJoinHome compares planned destinations using their filesystem's name rules.
+func SameJoinHome(a, b string) (bool, error) {
+	return compareJoinHomes(a, b, false, false)
+}
+
+func compareJoinHomes(a, b string, registered, overlap bool) (bool, error) {
+	if a == b || overlap && overlaps(a, b) {
 		return true, nil
 	}
 	// A regular file replacing a registered home still guards its resolved path.
@@ -398,7 +407,7 @@ func overlapsJoinHome(a, b string, registered bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if overlaps(left.path, right.path) {
+	if left.path == right.path || overlap && overlaps(left.path, right.path) {
 		return true, nil
 	}
 	if !os.SameFile(left.info, right.info) {
@@ -408,11 +417,14 @@ func overlapsJoinHome(a, b string, registered bool) (bool, error) {
 	leftTail, _ := filepath.Rel(left.ancestor, left.path)
 	rightTail, _ := filepath.Rel(right.ancestor, right.path)
 	if overlaps(leftTail, rightTail) {
-		return true, nil
+		return overlap || leftTail == rightTail, nil
 	}
-	return overlapsMissingNames(left.ancestor,
-		strings.Split(leftTail, string(filepath.Separator)),
-		strings.Split(rightTail, string(filepath.Separator)))
+	leftNames := strings.Split(leftTail, string(filepath.Separator))
+	rightNames := strings.Split(rightTail, string(filepath.Separator))
+	if !overlap && len(leftNames) != len(rightNames) {
+		return false, nil
+	}
+	return overlapsMissingNames(left.ancestor, leftNames, rightNames)
 }
 
 func overlapsMissingNames(dir string, left, right []string) (_ bool, err error) {
