@@ -55,6 +55,19 @@ func missingUnit(name string) serviceCall {
 	}
 }
 
+func servicePIDOwner(s *Service, pid int, name string) serviceCall {
+	if s.platform == "darwin" {
+		return serviceCall{
+			args: []string{"launchctl", "print", s.domain},
+			out:  fmt.Sprintf("domain = {\n\tservices = {\n\t\t%d\t-\t%s\n\t}\n}\n", pid, name),
+		}
+	}
+	return serviceCall{
+		args: []string{"systemctl", "--user", "status", "--no-pager", "--lines=0", fmt.Sprint(pid)},
+		out:  fmt.Sprintf("● %s - service description\n     Loaded: loaded\n     Active: active (running)\n   Main PID: %d (openplexer)\n", name, pid),
+	}
+}
+
 func serviceTestHome(t *testing.T, home string) {
 	t.Helper()
 	configure(t, home, Settings{
@@ -476,6 +489,54 @@ func TestServiceReinstallRejectsForegroundWithReusedPID(t *testing.T) {
 	}
 }
 
+func TestServiceReinstallRejectsLegacyForegroundPIDCollision(t *testing.T) {
+	for _, platform := range []string{"darwin", "linux"} {
+		t.Run(platform, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", "")
+			home := t.TempDir()
+			serviceTestHome(t, home)
+			runner := &fakeServiceRunner{t: t}
+			s, err := newService(home, platform, runner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const binary = "/opt/openplexer"
+			definition, err := s.definition(binary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacy := strings.Replace(string(definition), s.definitionMarker()+"\n", "", 1)
+			if err := writeFile(filepath.Dir(s.path), filepath.Base(s.path), []byte(legacy)); err != nil {
+				t.Fatal(err)
+			}
+			pid := os.Getpid()
+			holdServiceTestRoom(t, s.Home, pid, daemonForeground)
+
+			if platform == "darwin" {
+				runner.calls = []serviceCall{{
+					args: []string{"launchctl", "print", s.domain + "/" + s.Name},
+					out:  fmt.Sprintf("state = running\npid = %d\n", pid),
+				}, servicePIDOwner(s, pid, "com.apple.Terminal")}
+			} else {
+				runner.calls = []serviceCall{{
+					args: missingUnit(s.Name).args,
+					out:  fmt.Sprintf("LoadState=loaded\nActiveState=active\nMainPID=%d\nUnitFileState=enabled\n", pid),
+				}, servicePIDOwner(s, pid, "app-terminal.scope")}
+			}
+			if err := s.Install(binary); err == nil || !strings.Contains(err.Error(), "stop the foreground openplexer daemon") {
+				t.Fatalf("reinstall missed the foreground Room lock: %v", err)
+			}
+			if len(runner.calls) != 0 {
+				t.Fatal("reinstall skipped the manager ownership check")
+			}
+			if string(readFile(t, s.path)) != legacy {
+				t.Fatal("reinstall rewrote the legacy definition")
+			}
+		})
+	}
+}
+
 func TestServiceReinstallRejectsExpiredHeartbeatAtDecision(t *testing.T) {
 	for _, platform := range []string{"darwin", "linux"} {
 		t.Run(platform, func(t *testing.T) {
@@ -592,7 +653,7 @@ func TestServiceReinstallRefreshesLegacyDefinitionAfterManagedRestart(t *testing
 			}
 			// The manager restarted the upgraded binary using the old definition.
 			launch(daemonForeground)
-			runner.calls = append([]serviceCall{running}, stop...)
+			runner.calls = append([]serviceCall{running, servicePIDOwner(s, pid, s.Name)}, stop...)
 			runner.calls = append(runner.calls, start...)
 			runner.calls = append(runner.calls, running, running)
 			runner.calls = append(runner.calls, unchanged...)

@@ -142,9 +142,9 @@ func (s *Service) Install(binary string) error {
 	const foreground = "stop the foreground openplexer daemon before installing the service for this home"
 	if activity.Mode == daemonForeground {
 		// A manager can restart the upgraded binary from the old definition.
-		// The status query is scoped to this home's service name.
+		// Confirm that it owns the process before treating the record as managed.
 		unmarked := len(installed) > 0 && !bytes.Contains(installed, []byte("\n"+s.definitionMarker()+"\n"))
-		if !unmarked || current.State != "running" || current.PID != activity.PID {
+		if !unmarked || current.State != "running" || current.PID != activity.PID || !s.managerOwnsPID(ctx, activity.PID) {
 			return errors.New(foreground)
 		}
 	}
