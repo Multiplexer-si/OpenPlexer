@@ -1,14 +1,16 @@
 # Local policy gate
 
-The local gate decides actions from the last verified policy on disk. You can load a signed file or run the daemon to sync policy from a team hub. The [trust model](trust-model.md) explains what the gate does not protect against.
+The local gate decides actions from a verified policy on disk. Load a signed file for local-only use or sync policy from a team hub. A hub home also checks the age of its last hub confirmation. The [trust model](trust-model.md) explains what the gate does not protect against.
 
 `openplexer install` connects a coding agent to the gate, and the hook that it writes runs `openplexer hook`. [Claude Code hooks](hooks-claude-code.md) and [Codex hooks](hooks-codex.md) describe both. `openplexer policy check` asks the gate about one action by hand.
 
 ## Connect to a team hub
 
-The daemon in this release requires a hub that serves `GET /api/v1/rooms/{room}/stream` to receive Room events. Upgrade the hub before upgrading the daemon.
+The daemon requires a hub that serves `GET /api/v1/rooms/{room}/stream` to receive Room events. Upgrade the hub before upgrading the daemon.
 
-Install `openplexer` on `PATH`. Get the hub URL, project ID, member ID, bearer token, and trusted public key set from the hub operator. Save the token in a private file. Export `OPENPLEXER_HOME` with a separate directory for each project. Use the same value for setup, the agent that runs the hooks, and the daemon. [Install OpenPlexer](install.md)
+For routine enrollment, [join from a private invite](onboarding.md). Join creates the local configuration, pins the project policy keys, and registers your checkout. Use the source build in that guide for the commands below.
+
+For manual recovery, get the hub URL, project ID, member ID, replacement credential, and trusted public key set from the lead. Save the credential as `member-token` in a fresh private directory created with `umask 077`. Work from the registered checkout, or set `OPENPLEXER_HOME` to the home you mean to update for setup and sync. Use the trusted key file you received.
 
 ```sh
 openplexer configure --hub https://hub.example.com --project prj-shop --member mem-ana \
@@ -92,7 +94,9 @@ One `configure` command can take several of its options.
 
 ## The home directory
 
-The gate keeps its files in the directory that `OPENPLEXER_HOME` names, or in `.openplexer` in your home directory. The gate creates the directory with access for your user only.
+For ordinary CLI commands, `openplexer --home` before the command takes precedence. Then the CLI looks at `OPENPLEXER_HOME`, the deepest registered checkout that contains the current directory, and finally `~/.openplexer` if no checkout matches. A broken registry or an unusable matching home is an error. Unset `OPENPLEXER_HOME` to use the registered home.
+
+Join registers your checkout in the owner-only `~/.openplexer/projects.json` registry. To register a manually configured home, run `openplexer configure --project-root .` from the checkout with that home selected. Portable project hooks read the registry for each covered target and use the working directory for shell checks. A missing match blocks the covered action. Legacy hooks use the selected explicit home, `OPENPLEXER_HOME`, or `~/.openplexer`. The gate creates its home with access for your user only. [Claude Code portable hooks](hooks-claude-code.md#portable-project-hooks) · [Codex portable hooks](hooks-codex.md#portable-project-hooks)
 
 | File | Content | Written by |
 |---|---|---|
@@ -164,13 +168,15 @@ For an existing home without a floor file, the first load or sync that verifies 
 
 ## Offline and stale
 
-Hub policy age needs a build newer than `v0.1.0-rc.1`. The private home config stores `max_policy_age_seconds`. Existing hub homes default to 300 seconds. For a two-minute limit, run `openplexer configure --max-policy-age 2m`.
+The private home config stores `max_policy_age_seconds`. Existing hub homes default to 300 seconds. For a two-minute limit, run `openplexer configure --max-policy-age 2m`.
 
 The gate measures hub policy age on the local wall clock. A successful authenticated sync stores the local time at the start of the fetch as `hub_confirmed_at`, in the same write as the policy. A sync can confirm the same bundle again. Changing the hub origin, project, member, credential, or pinned keys invalidates the confirmation. Loading a policy from a file also clears it for a hub home.
 
 A missing or future confirmation is stale. A policy becomes stale as soon as its age reaches the limit. Moving the clock back within the confirmation window reduces the measured age. After an upgrade, sync once to confirm a policy cached by an older build.
 
 A covered hook call makes one automatic sync attempt per home with stale or rejected hub policy. The hook treats an absent hub policy as stale. The attempts share two seconds. A recorded failure pauses automatic attempts for that home for five seconds. If the hook cannot record the failure, it blocks the call and reports the write error. If the policy stays stale or rejected, the hook denies the covered action. `policy check` also denies an action under a stale hub policy. Run `openplexer policy sync` to retry immediately. Use `policy status` to inspect local state without contacting the hub.
+
+Run `openplexer policy check-session` before starting an agent to check policy and try a bounded refresh for a hub home. Where the agent runs the installed startup hook, the same check can show a warning and leave the session open. Pre-tool checks enforce the limit throughout the session.
 
 For a local-only home, `stale_after_days` is an advisory after a successful file load. It defaults to 14 days. The policy keeps deciding actions. The local confirmation times are recorded by this machine.
 
