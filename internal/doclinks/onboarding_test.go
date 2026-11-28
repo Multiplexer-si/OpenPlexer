@@ -1,10 +1,17 @@
 package doclinks
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/multiplexer-si/openplexer/internal/hub"
+	"github.com/multiplexer-si/openplexer/internal/testbin"
 )
 
 func TestOnboardingEntryPoints(t *testing.T) {
@@ -38,4 +45,192 @@ func TestOnboardingEntryPoints(t *testing.T) {
 			t.Error("missing a link to the team onboarding guide")
 		})
 	}
+}
+
+func shExample(t *testing.T, page, heading string) string {
+	t.Helper()
+	doc, err := os.ReadFile(filepath.Join(moduleRoot, "docs", page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(doc), "\n## "+heading+"\n")
+	if found {
+		section, _, _ = strings.Cut(section, "\n## ")
+		_, block, found := strings.Cut(section, "\n```sh\n")
+		if script, _, closed := strings.Cut(block, "\n```"); found && closed {
+			return script
+		}
+	}
+	t.Fatalf("missing shell example in %s, section %q", page, heading)
+	return ""
+}
+
+func onboardingHubBinary(t *testing.T) string {
+	t.Helper()
+	dir, err := testbin.Dir("openplexer-hub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir != "" {
+		return filepath.Join(dir, "openplexer-hub")
+	}
+	bin := filepath.Join(t.TempDir(), "openplexer-hub")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./apps/openplexer-hub")
+	build.Dir = moduleRoot
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build openplexer-hub: %v\n%s", err, out)
+	}
+	return bin
+}
+
+func TestOnboardingPolicyCommands(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("shell examples require Linux or macOS")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("test_hub", onboardingHubBinary(t))
+	const project, repo = "prj-demo", "example-team/hello"
+	seed := func(t *testing.T) *hub.Store {
+		t.Helper()
+		dir := t.TempDir()
+		t.Setenv("test_data", dir)
+		s := hub.Open(dir)
+		if err := s.Init(); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AddProject(project, repo); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"mem-ana", "mem-ben"} {
+			if _, err := s.AddMember(id, hub.Member); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return s
+	}
+
+	t.Run("linux-lead", func(t *testing.T) {
+		s := seed(t)
+		t.Setenv("lab", t.TempDir())
+		t.Setenv("project", project)
+		serviceHub := filepath.Join(t.TempDir(), "service-hub")
+		const serviceCLI = `#!/bin/sh
+test -p /dev/stdin || { echo 'service account needs its own pipe' >&2; exit 1; }
+exec "$test_hub" "$@"
+`
+		if err := os.WriteFile(serviceHub, []byte(serviceCLI), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("test_service_hub", serviceHub)
+		helper := shExample(t, "self-host.md", "Enroll teammates")
+		helper = strings.NewReplacer("/usr/local/bin/openplexer-hub", `"$test_service_hub"`,
+			"/var/lib/openplexer", `"$test_data"`).Replace(helper)
+		// Model the account boundary without invoking sudo. A path in the
+		// lead's private directory is unreadable to the service account.
+		const sudo = `sudo() {
+  test "$1" = -u && test "$2" = openplexer || return 1
+  shift 2
+  for arg do
+    case "$arg" in "$lab"/*) echo 'service account cannot open the private draft' >&2; return 1 ;; esac
+  done
+  "$@"
+}`
+		script := "umask 077\n" + sudo + "\n" + helper + "\n" + shExample(t, "onboarding.md", "Lead: publish the grant")
+		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("Linux publication: %v\n%s", err, out)
+		}
+		if version, err := s.PolicyVersion(project); err != nil || version != 2 {
+			t.Fatalf("published version = %d, error %v, want 2", version, err)
+		}
+	})
+
+	t.Run("cloudflare-revoke", func(t *testing.T) {
+		if _, err := exec.LookPath("jq"); err != nil {
+			t.Skip("the Cloudflare example requires jq")
+		}
+		// Run the same CLI commands against the Go data directory without HTTP.
+		shimDir := t.TempDir()
+		const localCLI = `#!/bin/sh
+command=$1
+test "$2" = --hub && test "$4" = --token-file || exit 1
+shift 5
+exec "$test_hub" "$command" --data-dir "$test_data" "$@"
+`
+		if err := os.WriteFile(filepath.Join(shimDir, "openplexer-hub"), []byte(localCLI), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Setenv("hub", "https://hub.example.test")
+		t.Setenv("lead_token", filepath.Join(shimDir, "unused.token"))
+		script := shExample(t, "cloudflare.md", "9. Revoke a member")
+		const base = `{"version":2,"project_id":"prj-demo","repos":["example-team/hello"],
+			"areas":[{"name":"app","patterns":["src/**"]}],
+			"roles":{"dev":{"read":[],"write":["app"],"exec":[]}},
+			"members":{"mem-ana":"dev","mem-ben":"dev"}`
+		const grants = `,"temporary_grants":[
+			{"member_id":"mem-ana","area":"app","actions":["write"],"scope":"mission","mission_id":"work"},
+			{"member_id":"mem-ben","area":"app","actions":["write"],"scope":"mission","mission_id":"work"}]`
+		for _, name := range []string{"with-grants", "without-grants", "rejected-publication"} {
+			t.Run(name, func(t *testing.T) {
+				s := seed(t)
+				draft := base + "}"
+				var keep []string
+				if name == "with-grants" {
+					draft = base + grants + "}"
+					keep = []string{"mem-ben"}
+				}
+				if _, err := s.PublishPolicy(project, []byte(draft)); err != nil {
+					t.Fatal(err)
+				}
+				if name == "rejected-publication" {
+					newer := strings.Replace(draft, `"version":2`, `"version":4`, 1)
+					if _, err := s.PublishPolicy(project, []byte(newer)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				dir := t.TempDir()
+				path := filepath.Join(dir, "policy.json")
+				if err := os.WriteFile(path, []byte(draft), 0600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("credentials", dir)
+				cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script)
+				out, runErr := cmd.CombinedOutput()
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if name == "rejected-publication" {
+					if runErr == nil || string(data) != draft {
+						t.Fatal("rejected publication must fail and preserve the saved draft")
+					}
+					return
+				}
+				if runErr != nil || len(out) != 0 {
+					t.Fatalf("revocation and publication: %v\n%s", runErr, out)
+				}
+				var saved struct {
+					Version int64             `json:"version"`
+					Members map[string]string `json:"members"`
+					Grants  []struct {
+						Member string `json:"member_id"`
+					} `json:"temporary_grants"`
+				}
+				if err := json.Unmarshal(data, &saved); err != nil {
+					t.Fatal(err)
+				}
+				var members []string
+				for _, grant := range saved.Grants {
+					members = append(members, grant.Member)
+				}
+				if saved.Version != 3 || len(saved.Members) != 1 || saved.Members["mem-ben"] != "dev" || !slices.Equal(members, keep) {
+					t.Error("saved draft must keep only the other member's role and grants at version 3")
+				}
+				if version, err := s.PolicyVersion(project); err != nil || version != saved.Version {
+					t.Fatalf("hub version = %d, error %v, saved draft version %d", version, err, saved.Version)
+				}
+			})
+		}
+	})
 }

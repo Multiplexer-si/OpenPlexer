@@ -247,7 +247,7 @@ cat > "$lab/policy-v2.json" <<'JSON'
  "roles":{"dev":{"read":[],"write":["app"],"exec":[]}},
  "members":{"mem-ana":"dev"}}
 JSON
-hub_admin publish-policy --project "$project" --file "$lab/policy-v2.json"
+hub_admin publish-policy --project "$project" --file /dev/stdin < "$lab/policy-v2.json"
 ```
 
 ## Developer: sync and check access

@@ -218,17 +218,19 @@ Developers can run `openplexer policy sync` and `openplexer policy status` to ch
 
 ## 9. Revoke a member
 
-Remove the member's token at the hub. Remove their grants from the policy and publish a higher version. For example, revoke the developer this way.
+Remove the member's token at the hub. Delete their role assignment and any temporary grants from the policy, then publish a higher version. The block replaces the saved draft after publication succeeds.
 
 ```sh
-openplexer-hub remove-member --hub "$hub" --token-file "$lead_token" --id mem-ana
-jq 'del(.members["mem-ana"]) | .version += 1' "$credentials/policy.json" > "$credentials/policy-next.json"
-openplexer-hub publish-policy --hub "$hub" --token-file "$lead_token" \
-  --project prj-demo --file "$credentials/policy-next.json"
-mv "$credentials/policy-next.json" "$credentials/policy.json"
+openplexer-hub remove-member --hub "$hub" --token-file "$lead_token" --id mem-ana &&
+  jq 'del(.members["mem-ana"])
+      | del(.temporary_grants[]? | select(.member_id == "mem-ana"))
+      | .version += 1' "$credentials/policy.json" > "$credentials/policy-next.json" &&
+  openplexer-hub publish-policy --hub "$hub" --token-file "$lead_token" \
+    --project prj-demo --file "$credentials/policy-next.json" &&
+  mv "$credentials/policy-next.json" "$credentials/policy.json"
 ```
 
-Remove any temporary grants for that member too if your policy has them. The old token can no longer make authenticated requests. The developer can still use cached grants up to the hub policy age limit. The hub refuses to remove the last lead.
+The old token can no longer make authenticated requests. The developer can still use cached grants up to the hub policy age limit. The hub refuses to remove the last lead.
 
 ## 10. Redeploy
 

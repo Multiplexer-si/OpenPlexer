@@ -137,9 +137,17 @@ Use [Team onboarding](onboarding.md#lead-prepare-the-signed-policy) once the HTT
 
 ```sh
 hub_admin() {
-  sudo -u openplexer /usr/local/bin/openplexer-hub "$@" --data-dir /var/lib/openplexer
+  if [ "$1" = publish-policy ]; then
+    sudo -u openplexer /bin/sh -c '
+      cat | /usr/local/bin/openplexer-hub "$@" --data-dir /var/lib/openplexer
+    ' sh "$@"
+  else
+    sudo -u openplexer /usr/local/bin/openplexer-hub "$@" --data-dir /var/lib/openplexer
+  fi
 }
 ```
+
+For grant publication, the lead's shell opens the private draft. The helper passes it through a pipe created by the service account.
 
 On macOS, define the guide's Go helper with the live data directory and run it as the hub owner. The developer follows the same join, hook trust, and login service steps as a Worker member.
 
