@@ -584,20 +584,21 @@ const wrapRows = (sql: SqlStorage) => sql.exec(
 test("requires a lead and an operator, and rejects ambiguous rotation requests", async () => {
   const { lead, bootstrap } = await setup();
   const member = await addMember(lead, "ana");
+  const send = (request: Request) => fetchHub(request, env);
   for (const body of [undefined, toV2]) {
     const withoutOperator = wrapRequest(lead, body);
     withoutOperator.headers.delete("OpenPlexer-Operator-Token");
-    await error(await exports.default.fetch(withoutOperator), 401, "invalid bearer token");
-    await error(await exports.default.fetch(wrapRequest(lead, body, bootstrap)), 401, "invalid bearer token");
-    await error(await exports.default.fetch(wrapRequest(newToken(), body)), 401, "invalid bearer token");
-    await error(await exports.default.fetch(wrapRequest(member, body)), 403, "forbidden");
+    await error(await send(withoutOperator), 401, "invalid bearer token");
+    await error(await send(wrapRequest(lead, body, bootstrap)), 401, "invalid bearer token");
+    await error(await send(wrapRequest(newToken(), body)), 401, "invalid bearer token");
+    await error(await send(wrapRequest(member, body)), 403, "forbidden");
   }
   for (const body of ['{}', '{"Wrap_key_id":"v2"}', '{"wrap_key_id":"V2"}', '{"wrap_key_id":"v02"}',
     '{"wrap_key_id":"v2","wrap_key_id":"v2"}', '{"wrap_key_id":"v2","extra":true}']) {
-    await error(await exports.default.fetch(wrapRequest(lead, body)), 400, "invalid input: expected a versioned wrap_key_id");
+    await error(await send(wrapRequest(lead, body)), 400, "invalid input: expected a versioned wrap_key_id");
   }
-  await error(await exports.default.fetch(wrapRequest(lead, " ".repeat((64 << 10) + 1))), 413, "request body is too large");
-  await check(await exports.default.fetch(wrapRequest(lead)), 200, { wrap_key_ids: ["v1"] });
+  await error(await send(wrapRequest(lead, " ".repeat((64 << 10) + 1))), 413, "request body is too large");
+  await check(await send(wrapRequest(lead)), 200, { wrap_key_ids: ["v1"] });
 });
 
 test("rewraps mixed active and staged keys, preserves retired keys and pins, and audits once", async () => {

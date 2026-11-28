@@ -5,6 +5,16 @@ import { join } from "node:path";
 import { URL } from "node:url";
 import { expect, test } from "vitest";
 
+test("conformance checks the original policy pin before join rotates the signing key", () => {
+  const script = readFileSync(new URL("../scripts/conformance.sh", import.meta.url), "utf8");
+  const pinnedPolicy = script.search(/^"\$cli" policy status\b/m);
+  const joinRotation = script.search(/\bjoin-rotation\b/);
+  const stagePolicy = script.search(/^admin stage-key --purpose policy\b/m);
+  expect(pinnedPolicy).toBeGreaterThanOrEqual(0);
+  expect(joinRotation, "join rotation must run after the pinned policy check").toBeGreaterThan(pinnedPolicy);
+  expect(stagePolicy, "join rotation needs to stage its own policy signing key").toBeGreaterThan(joinRotation);
+});
+
 test.each([
   ["200", 0],
   ["201", 1],
