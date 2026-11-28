@@ -192,8 +192,23 @@ func (f *fixture) join(t *testing.T) {
 			"roles":{"developer":{"read":[],"write":["source"],"exec":[]}},"members":%s}`, id, jsonString(repo), version, membership)
 	}
 	f.call(t, put, policyPath, f.lead, repoBundle(version+1, true), 200)
-	mustReport(t, checkout.run(t, 0, "", "policy", "sync"), "policy: verified", fmt.Sprintf("version %d ", version+1))
+	mustReport(t, checkout.run(t, 0, "", "policy", "sync"), "policy: verified", fmt.Sprintf("version %d ", version+1),
+		"member: "+member+", with the role developer")
+	mustReport(t, checkout.join(t, 0, f.origin, first.Code, fp), fmt.Sprintf("policy version: %d\n", version+1),
+		"policy role: developer", `write grants: ["source"]`)
 	mustReport(t, checkout.run(t, 0, "", "policy", "check", "write", "src/main.go"), "allow:")
+	mustReport(t, checkout.run(t, 0, "", "install", "claude-code", "--project", ".", "--portable"),
+		"installed the OpenPlexer hook of claude-code", "in the project registry")
+	for _, path := range []string{"src/main.go", "README.md"} {
+		input := fmt.Sprintf(`{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"Write","cwd":%q,
+			"tool_input":{"file_path":%q,"content":"hello"}}`, checkout.root, path)
+		out := checkout.run(t, 0, input, "hook", "claude-code", "pre-tool", "--project-home")
+		if path == "README.md" {
+			mustReport(t, out, `"permissionDecision":"deny"`, "path is in no area, and a write is denied by default")
+		} else if out != "" {
+			t.Error("portable hook printed a response for a permitted write")
+		}
+	}
 	f.call(t, put, policyPath, f.lead, repoBundle(version+2, false), 200)
 	mustReport(t, checkout.run(t, 0, "", "policy", "sync"), "policy: verified", fmt.Sprintf("version %d ", version+2))
 	mustReport(t, checkout.run(t, 5, "", "policy", "check", "write", "src/main.go"), "deny:")
