@@ -144,7 +144,8 @@ func TestOnboardingEdgeCaseGuidance(t *testing.T) {
 		}},
 		{"worker-lead-row", "onboarding.md", "Developer: sync and check access", []string{
 			"After sync, expect a row like `mem-ana  role member  policy v2  last check-in just now`. " +
-				"In the Worker trial, the list also shows `mem-lee  role lead  no recent observation`.",
+				"In the Worker trial, the list also shows `mem-lee  role lead  no recent observation`. " +
+				"With a running daemon the developer's row may also show `last Room connection just now`.",
 		}},
 	} {
 		t.Run(check.name, func(t *testing.T) {
