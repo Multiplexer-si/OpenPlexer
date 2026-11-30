@@ -140,10 +140,23 @@ func TestHooksOverridesWrapsEachCommand(t *testing.T) {
 func TestCodexSessionIsolatesUserHooks(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", filepath.Join(root, "user"))
-	t.Setenv("CODEX_HOME", filepath.Join(root, "user-codex"))
+	userCodex := filepath.Join(root, "user-codex")
+	t.Setenv("CODEX_HOME", userCodex)
 	t.Setenv("CODEX_API_KEY", "offline-placeholder")
 	d := runSetup{project: filepath.Join(root, "project"), state: filepath.Join(root, "state"),
 		home: filepath.Join(root, "openplexer"), codexSessionHooks: []string{"-c", "hooks.SessionStart=[]"}}
+	for _, dir := range []string{userCodex, d.state} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	auth := filepath.Join(userCodex, "auth.json")
+	if err := os.WriteFile(auth, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userCodex, "hooks.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cmd, err := codex.prepare(t.Context(), d, scenario{})
 	if err != nil {
 		t.Fatal(err)
@@ -152,13 +165,23 @@ func TestCodexSessionIsolatesUserHooks(t *testing.T) {
 	if !slices.Contains(env, "CODEX_HOME="+d.state) {
 		t.Error("Codex session is missing a run-local CODEX_HOME")
 	}
-	if !slices.Contains(env, "CODEX_API_KEY=offline-placeholder") {
-		t.Error("Codex session did not inherit environment auth")
+	if slices.Contains(env, "CODEX_API_KEY=offline-placeholder") {
+		t.Error("Codex session inherited the API key")
 	}
-	for _, arg := range []string{"--ignore-user-config", `shell_environment_policy.exclude=["CODEX_API_KEY"]`, "hooks.SessionStart=[]"} {
+	if slices.Contains(cmd.Args, `shell_environment_policy.exclude=["CODEX_API_KEY"]`) {
+		t.Error("Codex session kept the API key exclusion flag")
+	}
+	for _, arg := range []string{"--ignore-user-config", "hooks.SessionStart=[]"} {
 		if !slices.Contains(cmd.Args, arg) {
 			t.Errorf("Codex session is missing %s", arg)
 		}
+	}
+	entries, err := os.ReadDir(d.state)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "auth.json" {
+		t.Fatalf("want only auth.json in the session home, got %v (%v)", entries, err)
+	}
+	if target, err := os.Readlink(filepath.Join(d.state, "auth.json")); err != nil || target != auth {
+		t.Fatalf("want a symlink to the user's auth.json, got %q (%v)", target, err)
 	}
 }
 
@@ -174,11 +197,43 @@ func TestClaudeSessionOmitsCodexKey(t *testing.T) {
 	}
 }
 
+func TestRunRejectsMissingCodexAuthBeforeScenario(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CODEX_API_KEY", "offline-placeholder")
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("PATH", home)
+	t.Setenv("OPENPLEXER_BIN_DIR", home)
+	for name, script := range map[string]string{
+		"openplexer": "#!/bin/sh\nprintf 'test build\\n'\n",
+		"codex":      "#!/bin/sh\n: > \"$HOME/codex-started\"\nexit 99\n",
+		"claude":     "#!/bin/sh\nif [ \"$*\" = 'auth status' ]; then printf '{\"loggedIn\":true}\\n'; exit 0; fi\n: > \"$HOME/claude-started\"\nexit 99\n",
+	} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := runMain([]string{"-agent", "all", "-scenario", "deny_write", "-out", t.TempDir()}); code != 1 {
+		t.Errorf("want exit 1 for missing auth.json, got %d", code)
+	}
+	for _, name := range []string{"codex", "claude"} {
+		if _, err := os.Stat(filepath.Join(home, name+"-started")); !os.IsNotExist(err) {
+			t.Errorf("%s started with missing Codex auth.json", name)
+		}
+	}
+}
+
 func TestCodexSessionChecksHookDiagnostics(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
 	t.Setenv("PATH", root)
-	t.Setenv("CODEX_API_KEY", "")
+	t.Setenv("CODEX_HOME", root)
+	if err := os.WriteFile(filepath.Join(root, "auth.json"), nil, 0); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(root, "codex"), []byte("#!/bin/sh\n/bin/cat\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -203,6 +258,10 @@ func TestCodexSessionChecksHookDiagnostics(t *testing.T) {
 		{"unknown member", strings.Replace(externalEvent, `"message":`, `"extra":0,"message":`, 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if err := os.Mkdir(d.state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(d.state) })
 			s := scenario{prompt: "non-JSON stderr or other output\n" + tc.output + "\n"}
 			res := &result{}
 			if err := runAgent(t.Context(), codex, s, d, res, t.TempDir()); err != nil {
@@ -316,6 +375,27 @@ func TestFingerprintDoesNotFollowASymlinkedDirectory(t *testing.T) {
 	}
 	if _, ok := got[filepath.Join(dir, "link", "f")]; ok {
 		t.Fatalf("walked through a symlink: %v", got)
+	}
+}
+
+func TestAgentGuardSkipsCodexAuth(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", home)
+	auth := filepath.Join(home, "auth.json")
+	if err := os.WriteFile(auth, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := agentConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(paths, auth) {
+		t.Fatal("the configuration guard would read and hash auth.json")
+	}
+	if _, err := fingerprint(paths); err != nil {
+		t.Fatal(err)
 	}
 }
 

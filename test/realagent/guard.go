@@ -37,7 +37,6 @@ func agentConfig() ([]string, error) {
 		filepath.Join(claudeDir, "hooks"),
 		filepath.Join(codexDir, "config.toml"),
 		filepath.Join(codexDir, "hooks.json"),
-		filepath.Join(codexDir, "auth.json"),
 		filepath.Join(codexDir, "rules"),
 		filepath.Join(codexDir, "plugins"),
 	}, nil

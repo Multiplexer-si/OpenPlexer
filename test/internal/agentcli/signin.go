@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -15,20 +16,7 @@ func CheckSignIn(ctx context.Context, name, bin, dir string, env []string) error
 	switch name {
 	case "claude":
 	case "codex":
-		// The isolated home has no saved login. Exec can use an API key
-		// from the environment, which login status does not check.
-		if env == nil {
-			env = os.Environ()
-		}
-		for _, entry := range slices.Backward(env) {
-			if value, ok := strings.CutPrefix(entry, "CODEX_API_KEY="); ok {
-				if strings.TrimSpace(value) != "" {
-					return nil
-				}
-				break
-			}
-		}
-		return errors.New("set CODEX_API_KEY in the environment for the isolated Codex session")
+		return checkCodexSignIn(ctx, bin, dir, env)
 	default:
 		return fmt.Errorf("unknown agent %s", name)
 	}
@@ -45,5 +33,66 @@ func CheckSignIn(ctx context.Context, name, bin, dir string, env []string) error
 	if err != nil {
 		return fmt.Errorf("claude auth status failed (%w). Run `claude auth login` in a plain terminal", errors.Join(err, ctx.Err()))
 	}
+	return nil
+}
+
+// LinkCodexAuth shares only saved login with a fresh run-local Codex home.
+func LinkCodexAuth(home string) error {
+	userHome := os.Getenv("CODEX_HOME")
+	if userHome == "" {
+		var err error
+		userHome, err = os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		userHome = filepath.Join(userHome, ".codex")
+	}
+	auth, err := filepath.Abs(filepath.Join(userHome, "auth.json"))
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(auth)
+	if err != nil {
+		return fmt.Errorf("Codex saved sign-in: %w. Run `codex login` in a plain terminal", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("Codex saved sign-in: %s is not a regular file. Run `codex login` in a plain terminal", auth)
+	}
+	return os.Symlink(auth, filepath.Join(home, "auth.json"))
+}
+
+func checkCodexSignIn(ctx context.Context, bin, dir string, env []string) error {
+	var home string
+	for _, entry := range slices.Backward(env) {
+		if value, ok := strings.CutPrefix(entry, "CODEX_HOME="); ok {
+			home = value
+			break
+		}
+	}
+	if !filepath.IsAbs(home) {
+		return errors.New("Codex sign-in check requires an absolute run-local CODEX_HOME")
+	}
+	if err := LinkCodexAuth(home); err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, bin, "login", "--help")
+	cmd.Dir, cmd.Env = dir, env
+	help, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("codex login --help: %w", errors.Join(err, ctx.Err()))
+	}
+	for line := range strings.Lines(string(help)) {
+		fields := strings.Fields(line)
+		if len(fields) != 0 && fields[0] == "status" {
+			cmd := exec.CommandContext(ctx, bin, "login", "status")
+			cmd.Dir, cmd.Env = dir, env
+			// Keep login status output private. The exit code is enough.
+			if err := cmd.Run(); err != nil {
+				return fmt.Errorf("codex login status failed (%w). Run `codex login` in a plain terminal", errors.Join(err, ctx.Err()))
+			}
+			return nil
+		}
+	}
+	// Older versions have no status command. LinkCodexAuth checked the target.
 	return nil
 }

@@ -47,6 +47,10 @@ func versionOf(bin string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+func agentEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "CODEX_API_KEY=") })
+}
+
 var claude = agent{
 	name:        "claude",
 	installName: "claude-code",
@@ -63,8 +67,7 @@ var claude = agent{
 	prepare: func(ctx context.Context, d runSetup, s scenario) (*exec.Cmd, error) {
 		cmd := exec.CommandContext(ctx, "claude", agentcli.ClaudeArgs(d.sessionID, claudeModel, s.claudeTools)...)
 		cmd.Dir = d.project
-		env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "CODEX_API_KEY=") })
-		cmd.Env = agentcli.ClaudeEnv(append(env, "OPENPLEXER_HOME="+d.home), d.state)
+		cmd.Env = agentcli.ClaudeEnv(append(agentEnv(), "OPENPLEXER_HOME="+d.home), d.state)
 		cmd.Stdin = strings.NewReader(s.prompt)
 		return cmd, nil
 	},
@@ -99,9 +102,12 @@ var codex = agent{
 		return err
 	},
 	prepare: func(ctx context.Context, d runSetup, s scenario) (*exec.Cmd, error) {
+		if err := agentcli.LinkCodexAuth(d.state); err != nil {
+			return nil, err
+		}
 		cmd := exec.CommandContext(ctx, "codex", agentcli.CodexArgs(d.project, d.state, codexModel, d.codexSessionHooks)...)
 		cmd.Dir = d.project
-		cmd.Env = append(os.Environ(), "OPENPLEXER_HOME="+d.home, "CODEX_HOME="+d.state)
+		cmd.Env = append(agentEnv(), "OPENPLEXER_HOME="+d.home, "CODEX_HOME="+d.state)
 		cmd.Stdin = strings.NewReader(s.prompt)
 		return cmd, nil
 	},

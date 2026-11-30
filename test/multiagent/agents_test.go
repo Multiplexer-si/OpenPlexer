@@ -12,7 +12,6 @@ import (
 )
 
 func TestAgentEnvironmentIsolatesCodexHome(t *testing.T) {
-	const keyEntry = "CODEX_API_KEY=offline-placeholder"
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USER", "tester")
@@ -34,11 +33,40 @@ func TestAgentEnvironmentIsolatesCodexHome(t *testing.T) {
 		if name == "claude" {
 			want = append(want, "CLAUDE_CODE_TMPDIR="+p.path("state"), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
 		} else {
-			want = append(want, "CODEX_HOME="+p.path("state"), keyEntry)
+			want = append(want, "CODEX_HOME="+p.path("state"))
 		}
 		if !slices.Equal(p.env, want) {
 			t.Errorf("%s environment differs from the expected home and auth settings", name)
 		}
+	}
+}
+
+func TestPreflightRejectsMissingCodexAuth(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CODEX_API_KEY", "offline-placeholder")
+	t.Setenv("PATH", home)
+	for name, script := range map[string]string{
+		"claude": "#!/bin/sh\nprintf '{\"loggedIn\":true}\\n'\n",
+		"codex":  "#!/bin/sh\n: > \"$HOME/codex-started\"\nexit 99\n",
+	} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := run{hubURL: "https://worker.example"}
+	t.Cleanup(func() {
+		if r.dir != "" {
+			os.RemoveAll(r.dir)
+		}
+	})
+	err := r.prepare(t.Context(), newReport())
+	if err == nil || !strings.Contains(err.Error(), "auth.json") {
+		t.Errorf("want missing auth.json to fail preflight, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "codex-started")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("Codex started with missing auth.json")
 	}
 }
 

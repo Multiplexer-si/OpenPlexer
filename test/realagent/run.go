@@ -80,16 +80,24 @@ func runMain(args []string) int {
 	defer cleanup()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *agentFlag == "all" || *agentFlag == codex.name {
+		if err := checkCodexSignIn(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "codex: %v, so no scenario starts\n", err)
+			return 1
+		}
+	}
 	var runs int
 	failed := false
 	for _, a := range agents {
 		if *agentFlag != "all" && *agentFlag != a.name {
 			continue
 		}
-		if err := agentcli.CheckSignIn(ctx, a.name, a.name, "", nil); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v, so no scenario of %s starts\n", a.name, err, a.name)
-			failed = true
-			continue
+		if a.name != codex.name {
+			if err := agentcli.CheckSignIn(ctx, a.name, a.name, "", nil); err != nil {
+				fmt.Fprintf(os.Stderr, "%s: %v, so no scenario of %s starts\n", a.name, err, a.name)
+				failed = true
+				continue
+			}
 		}
 		for _, s := range scenarios {
 			if *scenarioFlag != "all" && *scenarioFlag != s.name {
@@ -119,6 +127,15 @@ func runMain(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func checkCodexSignIn(ctx context.Context) error {
+	home, err := os.MkdirTemp("", "realagent-codex-signin-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(home)
+	return agentcli.CheckSignIn(ctx, codex.name, codex.name, home, append(agentEnv(), "CODEX_HOME="+home))
 }
 
 func refuseInsideAgent() int {
