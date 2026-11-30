@@ -298,7 +298,7 @@ curl -fsS "$hub/healthz"
 npx wrangler secret list
 ```
 
-Check that `WRAP_KEY_V1` is listed. Repeat the export and verification in step 7 to check that the same audit history is still available and the hub can sign a checkpoint. The denial from step 6 should still be present.
+Check that the wrapping binding your signing keys use is listed. After the rotation in step 8, check for `WRAP_KEY_V2`. Repeat the export and verification in step 7 to check that the same audit history is still available and the hub can sign a checkpoint. The denial from step 6 should still be present.
 
 ## Cost and alerts
 

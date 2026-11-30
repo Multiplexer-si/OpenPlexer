@@ -236,7 +236,7 @@ Room status skipped because a status event requires an agent session.
 
 The signed defaults apply. This policy denies writes without a grant.
 
-Join offers portable hooks if the Git origin matches the project repository. When the project records a remote URL, the path must match exactly, including any `.git` suffix. A Git server can serve `demo` and `demo.git` as separate repositories. For SSH, use the same SSH account in both addresses. Review and trust each hook in your agent before use.
+Join offers portable hooks if the Git origin matches the project repository. When the project records a remote URL, match the repository path, including any `.git` suffix. A Git server can serve `demo` and `demo.git` as separate repositories. For SSH, match the resolved repository path and use the same SSH account in both addresses. For example, `~alice/` and `~/` match for the account `alice`. Review and trust each hook in your agent before use.
 
 Join also offers to install and start the login service. Decline it for now if you want to try the freshness check with the daemon stopped. With standard input, join prints follow-up commands. To opt in during a scripted join, use `--install-hook` for both portable hooks in a matching checkout and `--install-service` for the login service on macOS or Linux.
 
