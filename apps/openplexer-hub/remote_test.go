@@ -230,40 +230,70 @@ func TestRemoteAdminRejectsUnsafeInputsAndRedactsErrors(t *testing.T) {
 func TestRemoteKeyCommands(t *testing.T) {
 	token := testToken("lead fixture")
 	const (
-		kid           = "audit-staged_1"
+		policyKid     = "-688Eqfn3UWExGQvl_qRxH3ZJubxo0cLIj55Q25cLQg"
+		auditKid      = "audit-qfMA61lg6JEzr3NiARoeJvDi6i423EAqBK9sGSuJGow"
 		dashKid       = "--NZhcpFxpJP4Rtxj9N7P6mTWnMacHk5CWfTB7c_79s"
 		underscoreKid = "_FpyO0u3cfhqngpTfoo-jIYgbAuT9RhPtwNoE-Xe2L4"
 	)
-	for _, tc := range []struct {
+	type keyCase struct {
 		name, command, purpose, kid, reply, method, path, body, output string
 		status                                                         int
-	}{
-		{name: "stage", command: "stage-key", purpose: "audit", reply: `{"kty":"EC","kid":"audit-staged_1"}`,
-			method: "POST", path: "/api/v1/admin/keys/audit", output: kid + "\n"},
-		{name: "stage leading dash", command: "stage-key", purpose: "policy", reply: `{"kid":"` + dashKid + `"}`,
+	}
+	cases := []keyCase{
+		{name: "stage audit", command: "stage-key", purpose: "audit",
+			reply: `{"alg":"ES256","use":"sig","kty":"EC","crv":"P-256","kid":"` + auditKid + `",` +
+				`"x":"fPJ7GI0DT36KUjgDBLUaw8CJaeJ38hs1pgtI_EdmmXg","y":"B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E"}`,
+			method: "POST", path: "/api/v1/admin/keys/audit", output: auditKid + "\n"},
+		{name: "stage leading dash", command: "stage-key", purpose: "policy", reply: `{"kid":"` + policyKid + `"}`,
+			method: "POST", path: "/api/v1/admin/keys/policy", output: policyKid + "\n"},
+		{name: "stage leading double dash", command: "stage-key", purpose: "policy", reply: `{"kid":"` + dashKid + `"}`,
 			method: "POST", path: "/api/v1/admin/keys/policy", output: dashKid + "\n"},
 		{name: "stage leading underscore", command: "stage-key", purpose: "policy", reply: `{"kid":"` + underscoreKid + `"}`,
 			method: "POST", path: "/api/v1/admin/keys/policy", output: underscoreKid + "\n"},
-		{name: "activate", command: "activate-key", purpose: "policy", kid: "staged_1", reply: "{}",
-			method: "PUT", path: "/api/v1/admin/keys/policy/active", body: `{"kid":"staged_1"}`},
-		{name: "activate leading dash", command: "activate-key", purpose: "policy", kid: dashKid, reply: "{}",
+		{name: "activate audit", command: "activate-key", purpose: "audit", kid: auditKid, reply: "{}",
+			method: "PUT", path: "/api/v1/admin/keys/audit/active", body: `{"kid":"` + auditKid + `"}`},
+		{name: "activate leading dash", command: "activate-key", purpose: "policy", kid: policyKid, reply: "{}",
+			method: "PUT", path: "/api/v1/admin/keys/policy/active", body: `{"kid":"` + policyKid + `"}`},
+		{name: "activate leading double dash", command: "activate-key", purpose: "policy", kid: dashKid, reply: "{}",
 			method: "PUT", path: "/api/v1/admin/keys/policy/active", body: `{"kid":"` + dashKid + `"}`},
 		{name: "activate leading underscore", command: "activate-key", purpose: "policy", kid: underscoreKid, reply: "{}",
 			method: "PUT", path: "/api/v1/admin/keys/policy/active", body: `{"kid":"` + underscoreKid + `"}`},
-		{name: "stage period", command: "stage-key", purpose: "policy", reply: `{"kid":"staged.1"}`,
-			method: "POST", path: "/api/v1/admin/keys/policy", status: 1},
-		{name: "activate period", command: "activate-key", purpose: "policy", kid: "staged.1", status: 1},
-		{name: "duplicate", command: "stage-key", purpose: "audit", reply: `{"kid":"first","kid":"second"}`,
+		{name: "duplicate", command: "stage-key", purpose: "audit", reply: `{"kid":"` + auditKid + `","kid":"` + auditKid + `"}`,
 			method: "POST", path: "/api/v1/admin/keys/audit", status: 1},
-		{name: "wrong case", command: "stage-key", purpose: "policy", reply: `{"Kid":"other"}`,
+		{name: "wrong case", command: "stage-key", purpose: "policy", reply: `{"Kid":"` + policyKid + `"}`,
+			method: "POST", path: "/api/v1/admin/keys/policy", status: 1},
+		{name: "unknown member", command: "stage-key", purpose: "policy", reply: `{"kid":"` + policyKid + `","extra":true}`,
 			method: "POST", path: "/api/v1/admin/keys/policy", status: 1},
 		{name: "invalid purpose", command: "stage-key", purpose: "../audit", status: 1},
-		{name: "invalid kid", command: "activate-key", purpose: "audit", kid: "bad/key", status: 1},
+	}
+	for _, tc := range []struct{ name, purpose, kid string }{
+		{"one-character policy ID", "policy", "_"},
+		{"short policy digest", "policy", policyKid[1:]},
+		{"long policy digest", "policy", "A" + policyKid},
+		{"short audit digest", "audit", "audit-" + policyKid[1:]},
+		{"long audit digest", "audit", "audit-A" + policyKid},
+		{"policy ID for audit", "audit", policyKid},
+		{"audit ID for policy", "policy", auditKid},
+		{"wrong case audit prefix", "audit", "Audit-" + policyKid},
+		{"noncanonical policy digest", "policy", policyKid[:42] + "B"},
+		{"noncanonical audit digest", "audit", "audit-" + policyKid[:42] + "B"},
+		{"period in policy digest", "policy", "." + policyKid[1:]},
+		{"slash in audit digest", "audit", "audit-/" + policyKid[1:]},
 	} {
+		cases = append(cases,
+			keyCase{name: "stage " + tc.name, command: "stage-key", purpose: tc.purpose, reply: `{"kid":"` + tc.kid + `"}`,
+				method: "POST", path: "/api/v1/admin/keys/" + tc.purpose, status: 1},
+			keyCase{name: "activate " + tc.name, command: "activate-key", purpose: tc.purpose, kid: tc.kid, status: 1},
+		)
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			transport := adminHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
+				if tc.method == "" {
+					t.Fatalf("invalid input reached the hub via %s %s", r.Method, r.URL.Path)
+				}
 				if r.Method != tc.method || r.URL.Path != tc.path || r.Header.Get("Authorization") != "Bearer "+token {
 					t.Fatalf("unexpected key request %s %s", r.Method, r.URL.Path)
 				}
