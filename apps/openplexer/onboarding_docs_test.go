@@ -82,10 +82,16 @@ func TestJoinPrivacyGuideRequests(t *testing.T) {
 			keysRow = line
 		}
 	}
-	if !strings.Contains(policyRow, "`join`") || !strings.Contains(policyRow, "member bearer token") {
+	const policyWhen = "| During the initial sync in `join`, on `policy sync`, during a hook refresh, " +
+		"on daemon startup, and every 15 seconds while the daemon runs |"
+	const policyRequest = "The project ID in the route and the member bearer token in the authorization header. No request body."
+	if !strings.Contains(policyRow, policyWhen) || !strings.Contains(policyRow, policyRequest) {
 		t.Error("privacy guide omits the authenticated policy request during join")
 	}
-	if !strings.Contains(keysRow, "fingerprint before the policy fetch") || !strings.Contains(keysRow, "No bearer token") {
+	const keysWhen = "| Before redemption and during `join` to check the fingerprint before the policy fetch. " +
+		"Also during each sync that gets a policy response with a signed token. |"
+	const keysRequest = "A request for the public policy JSON Web Key Set (JWKS). No bearer token or request body."
+	if !strings.Contains(keysRow, keysWhen) || !strings.Contains(keysRow, keysRequest) {
 		t.Error("privacy guide omits the public key check before the join policy fetch")
 	}
 }

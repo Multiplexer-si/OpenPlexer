@@ -62,7 +62,7 @@ openplexer policy check-session
 openplexer policy check write src/app.ts
 ```
 
-The startup check reports `policy: verified` and a new `hub confirmed at` time. The write check exits 0 with `allow: area "app" write is granted to role dev`. The hook can also refresh a stale policy before a covered call. If the hub cannot be reached, the hook blocks the call and tells you to sync. Use `openplexer policy sync` once the hub is reachable.
+The startup check reports `policy: verified` and a new `hub confirmed at` time. The write check exits 0 with `allow: area "app" write is granted to role dev`. The hook can also refresh a stale policy before a covered call. If the hub cannot be reached, the hook blocks the call and tells you to sync. After a failed automatic sync, `openplexer policy check-session` skips retries during a five-second back-off for that home. Run `openplexer policy sync` to retry at once when the hub is reachable.
 
 ## Watch the Room
 

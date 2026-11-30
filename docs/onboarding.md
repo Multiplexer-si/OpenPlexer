@@ -9,7 +9,7 @@ On each machine, use macOS or Linux with Git, Go 1.27 or later, and make. Keep t
 ```sh
 git clone https://github.com/Multiplexer-si/OpenPlexer.git "$HOME/openplexer-source" &&
   cd "$HOME/openplexer-source" &&
-  git checkout --detach 4fafef9146a3bbf3c6be48a54933cbe8dd7dc1a1 &&
+  git checkout --detach 4cfa77f08fd10bb7b3d6a977217a50d19a4cbc21 &&
   make build &&
   export PATH="$HOME/openplexer-source/bin:$PATH" &&
   openplexer --version
@@ -293,7 +293,7 @@ The lead can check what the hub has served.
 hub_admin members --project "$project"
 ```
 
-After sync, expect a row like `mem-ana  role member  policy v2  last check-in just now`. With a running daemon the row may also show `last Room connection just now`. These are [hub observations](architecture-and-privacy.md#member-sync-state).
+After sync, expect a row like `mem-ana  role member  policy v2  last check-in just now`. In the Worker trial, the list also shows `mem-lee  role lead  no recent observation`. With a running daemon the developer's row may also show `last Room connection just now`. These are [hub observations](architecture-and-privacy.md#member-sync-state).
 
 ## Developer: install and trust the hook
 
@@ -354,9 +354,9 @@ Expect `uninstalled service <name> for <home>`. This preserves the home, policy,
 
 - **Expired or revoked link.** Join exits 1 with `invite expired or was revoked (HTTP 410); ask the lead for a new link` and clears the pending join. To try expiry on a disposable hub, issue a separate one-minute invite with a fresh member ID using `--expires-in 60s` in the same create command. Wait at least 60 seconds before using it in another fresh checkout. The hub clock decides expiry, including during approval.
 - **Duplicate claim or spent link.** A second checkout that tries to use a link already claimed by another checkout gets `invite claim conflicts or the link was already used (HTTP 409)`. Try this on a disposable hub by repeating the completed invite from another fresh checkout. If the intended recipient gets a conflict, check the invite and roster. Revoke and reissue an outstanding invite. If it already redeemed and the credential must be replaced, remove the member first and clear their grants before reusing the ID. A purged or unknown invite can instead give `invite not found (HTTP 404)`.
-- **Discarding an unfinished join.** In the same checkout, run `openplexer join --discard-pending`. Expect `discarded the pending join` or `no pending join`. This clears the local reservation and staged state. The hub invite is separate. If the home is already in place and awaits registration, resume with the same link. A redeemed invite can recover the same pending claim for 24 hours while its original credential is active. If the window has closed and the checkout still needs enrollment, ask the lead to check the roster and replace the credential.
+- **Discarding an unfinished join.** In the same checkout, run `openplexer join --discard-pending`. Expect `discarded the pending join` or `no pending join`. This clears the local reservation and staged state. If the invite was waiting for approval, the hub still lists it as `pending_approval` after discard. The same link returns HTTP 409 even from the same checkout. The lead must revoke the invite and issue a new link. A join that returns HTTP 409 leaves a local reservation. The first discard after the conflict prints `discarded the pending join`. Discard that reservation before using the new link. If the home is already in place and awaits registration, resume with the same link. A redeemed invite can recover the same pending claim for 24 hours while its original credential is active. If the window has closed and the checkout still needs enrollment, ask the lead to check the roster and replace the credential.
 - **Fingerprint changed.** Join reports `the hub policy key fingerprint changed or disagrees with the link; confirm it with the lead`. Confirm the origin and updated fingerprint privately. Have the lead revoke an unused invite and issue a new link. To resume a claimed invite or recover a recent redemption, ask the lead to update only the `fp` fragment of the original link and keep the same checkout. A completed home gets updated trusted keys using `openplexer configure --keys`. [Worker signing key rotation](cloudflare.md#8-rotate-signing-keys)
-- **Stale policy.** Run `openplexer policy status` locally. If it prints `policy: stale`, check the last hub confirmation and age limit. A startup check or a covered hook tries a bounded sync. If the hub policy stays stale, the hook blocks the action and names `openplexer policy sync`. Restore access to the hub or check with the lead about credentials or keys, then run that command. Expect `policy: verified` and a new hub confirmation. [Try stale recovery with the daemon stopped](working.md#check-freshness-with-the-daemon-stopped)
+- **Stale policy.** Run `openplexer policy status` locally. If it prints `policy: stale`, check the last hub confirmation and age limit. A startup check or a covered hook tries a bounded sync. If the hub policy stays stale, the hook blocks the action and names `openplexer policy sync`. After a failed automatic sync, `openplexer policy check-session` skips retries during a five-second back-off for that home. Restore access to the hub or check with the lead about credentials or keys. Run `openplexer policy sync` to retry at once. Expect `policy: verified` and a new hub confirmation. [Try stale recovery with the daemon stopped](working.md#check-freshness-with-the-daemon-stopped)
 
 ## Lead: remove access
 

@@ -48,23 +48,25 @@ func TestOnboardingEntryPoints(t *testing.T) {
 }
 
 func TestOnboardingJoinAndServiceGuidance(t *testing.T) {
-	guide, err := os.ReadFile(filepath.Join(moduleRoot, "docs", "onboarding.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, check := range []struct {
 		name, heading, phrase, requirement string
 	}{
-		{"git-suffix", "Developer: finish joining", "including any `.git` suffix", "remote paths must match including the Git suffix"},
-		{"ssh-account", "Developer: finish joining", "same SSH account", "SSH remotes must use the same account"},
-		{"resolved-ssh-path", "Developer: finish joining", "match the resolved repository path", "the join guide must tell readers to match the resolved SSH repository path"},
-		{"home-alias", "Developer: finish joining", "same destination on that filesystem", "a pending join can resume through an equivalent home path"},
-		{"legacy-service", "Developer: run the login service", "service manager confirms it owns the daemon process", "a legacy reinstall needs service manager ownership"},
+		{"git-suffix", "Developer: finish joining",
+			"When the project records a remote URL, match the repository path, including any `.git` suffix.",
+			"remote paths must match including the Git suffix"},
+		{"ssh-remote", "Developer: finish joining",
+			"For SSH, match the resolved repository path and use the same SSH account in both addresses.",
+			"SSH remotes must match the resolved path and use the same account"},
+		{"home-alias", "Developer: finish joining",
+			"If you specified `--home`, you can use a different spelling that identifies the same destination on that filesystem.",
+			"a pending join with an explicit home can resume through an equivalent path"},
+		{"legacy-service", "Developer: run the login service",
+			"An older service can start a daemon that appears to be running in the foreground. " +
+				"Reinstall proceeds in that case only if the service manager confirms it owns the daemon process.",
+			"a legacy reinstall needs service manager ownership"},
 	} {
 		t.Run(check.name, func(t *testing.T) {
-			_, section, found := strings.Cut(string(guide), "\n## "+check.heading+"\n")
-			section, _, _ = strings.Cut(section, "\n## ")
-			if !found || !strings.Contains(section, check.phrase) {
+			if !strings.Contains(docSection(t, "onboarding.md", check.heading), check.phrase) {
 				t.Error(check.requirement)
 			}
 		})
@@ -72,30 +74,116 @@ func TestOnboardingJoinAndServiceGuidance(t *testing.T) {
 }
 
 func TestOnboardingCloudflareRedeployGuidance(t *testing.T) {
-	guide, err := os.ReadFile(filepath.Join(moduleRoot, "docs", "cloudflare.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, section, found := strings.Cut(string(guide), "\n## 10. Redeploy\n")
-	section, _, _ = strings.Cut(section, "\n## ")
-	if !found || !strings.Contains(section, "wrapping binding your signing keys use") || !strings.Contains(section, "`WRAP_KEY_V2`") {
+	section := docSection(t, "cloudflare.md", "10. Redeploy")
+	const check = "Check that the wrapping binding your signing keys use is listed. " +
+		"After the rotation in step 8, check for `WRAP_KEY_V2`."
+	if !strings.Contains(section, check) {
 		t.Error("the redeploy check must name the wrapping binding in use and specify WRAP_KEY_V2 after rotation")
 	}
 }
 
-func shExample(t *testing.T, page, heading string) string {
+func TestOnboardingSourcePin(t *testing.T) {
+	const want = "4cfa77f08fd10bb7b3d6a977217a50d19a4cbc21"
+	script := shExample(t, "onboarding.md", "Build the binaries")
+	_, checkout, found := strings.Cut(script, "\n  git checkout --detach ")
+	pin, _, end := strings.Cut(checkout, " &&\n")
+	if !found || !end {
+		t.Fatal("missing detached source checkout in the build example")
+	}
+	if pin != want {
+		t.Errorf("source pin = %q, want %s", pin, want)
+	}
+	t.Run("ancestor", func(t *testing.T) {
+		if _, err := os.Stat(filepath.Join(moduleRoot, ".git")); os.IsNotExist(err) {
+			t.Skip("source tree has no Git metadata")
+		}
+		t.Setenv("HOME", t.TempDir())
+		shallow := exec.CommandContext(t.Context(), "git", "-C", moduleRoot, "rev-parse", "--is-shallow-repository")
+		out, err := shallow.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(string(out)) == "true" {
+			t.Skip("shallow checkout may omit the pinned ancestor")
+		}
+		ancestor := exec.CommandContext(t.Context(), "git", "-C", moduleRoot, "merge-base", "--is-ancestor", pin, "HEAD")
+		if err := ancestor.Run(); err != nil {
+			t.Errorf("source pin %q must be an ancestor of HEAD: %v", pin, err)
+		}
+	})
+}
+
+func TestOnboardingEdgeCaseGuidance(t *testing.T) {
+	const backoff = "After a failed automatic sync, `openplexer policy check-session` skips retries " +
+		"during a five-second back-off for that home."
+	const retry = "Run `openplexer policy sync` to retry at once"
+	for _, check := range []struct {
+		name, page, heading string
+		phrases             []string
+	}{
+		{"discarded-approval", "onboarding.md", "Recover a join or stale policy", []string{
+			"In the same checkout, run `openplexer join --discard-pending`. " +
+				"Expect `discarded the pending join` or `no pending join`. " +
+				"This clears the local reservation and staged state. " +
+				"If the invite was waiting for approval, the hub still lists it as `pending_approval` after discard. " +
+				"The same link returns HTTP 409 even from the same checkout. " +
+				"The lead must revoke the invite and issue a new link.",
+		}},
+		{"conflict-reservation", "onboarding.md", "Recover a join or stale policy", []string{
+			"A join that returns HTTP 409 leaves a local reservation. " +
+				"The first discard after the conflict prints `discarded the pending join`. " +
+				"Discard that reservation before using the new link.",
+		}},
+		{"discard-recovery", "onboarding.md", "Recover a join or stale policy", []string{
+			"If the home is already in place and awaits registration, resume with the same link. " +
+				"A redeemed invite can recover the same pending claim for 24 hours while its original credential is active.",
+		}},
+		{"onboarding-back-off", "onboarding.md", "Recover a join or stale policy", []string{
+			backoff,
+			"Restore access to the hub or check with the lead about credentials or keys. " +
+				retry + ". Expect `policy: verified` and a new hub confirmation.",
+		}},
+		{"walkthrough-back-off", "working.md", "Check freshness with the daemon stopped", []string{
+			backoff,
+			retry + " when the hub is reachable.",
+		}},
+		{"worker-lead-row", "onboarding.md", "Developer: sync and check access", []string{
+			"After sync, expect a row like `mem-ana  role member  policy v2  last check-in just now`. " +
+				"In the Worker trial, the list also shows `mem-lee  role lead  no recent observation`. " +
+				"With a running daemon the developer's row may also show `last Room connection just now`.",
+		}},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			section := docSection(t, check.page, check.heading)
+			for _, phrase := range check.phrases {
+				if !strings.Contains(section, phrase) {
+					t.Errorf("%s section %q omits %q", check.page, check.heading, phrase)
+				}
+			}
+		})
+	}
+}
+
+func docSection(t *testing.T, page, heading string) string {
 	t.Helper()
 	doc, err := os.ReadFile(filepath.Join(moduleRoot, "docs", page))
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, section, found := strings.Cut(string(doc), "\n## "+heading+"\n")
-	if found {
-		section, _, _ = strings.Cut(section, "\n## ")
-		_, block, found := strings.Cut(section, "\n```sh\n")
-		if script, _, closed := strings.Cut(block, "\n```"); found && closed {
-			return script
-		}
+	if !found {
+		t.Fatalf("missing section %q in %s", heading, page)
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	return section
+}
+
+func shExample(t *testing.T, page, heading string) string {
+	t.Helper()
+	section := docSection(t, page, heading)
+	_, block, found := strings.Cut(section, "\n```sh\n")
+	if script, _, closed := strings.Cut(block, "\n```"); found && closed {
+		return script
 	}
 	t.Fatalf("missing shell example in %s, section %q", page, heading)
 	return ""
@@ -236,6 +324,13 @@ exec "$test_hub" "$command" --data-dir "$test_data" "$@"
 				data, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
+				}
+				page, err := s.ListMembers(project, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(page.Members) != 1 || page.Members[0].MemberID != "mem-ben" {
+					t.Fatal("hub roster must keep only mem-ben after revocation")
 				}
 				if name == "rejected-publication" {
 					if runErr == nil || string(data) != draft {
