@@ -210,27 +210,36 @@ func (c config) hubSnapshot(home string) (hubClient, string, error) {
 
 // Sync fetches and admits the latest policy from the configured hub.
 func (g *Gate) Sync(ctx context.Context) (Status, error) {
-	err := g.sync(ctx, false, "", "")
+	err := g.sync(ctx, false, nil)
 	return g.Status(), err
 }
 
-// SyncEnrollment uses normal hub sync and checks the advertised key set and
-// receipt repository before writing the bundle or version floor.
+type enrollmentSync struct {
+	fingerprint, repo string
+}
+
+// SyncEnrollment fetches using the gate config checked against the receipt.
+// It checks the advertised key set and receipt repository before admission.
 func (g *Gate) SyncEnrollment(ctx context.Context, fingerprint, repo string) (Status, error) {
-	err := g.sync(ctx, false, fingerprint, repo)
+	err := g.sync(ctx, false, &enrollmentSync{fingerprint: fingerprint, repo: repo})
 	return g.Status(), err
 }
 
-func (g *Gate) sync(ctx context.Context, requireCachedPolicy bool, fingerprint, repo string) error {
+func (g *Gate) sync(ctx context.Context, requireCachedPolicy bool, enrollment *enrollmentSync) error {
 	unlock, err := lockHomeFile(ctx, g.home, lockFile)
 	if err != nil {
 		return err
 	}
-	cfg, err := readConfig(g.home)
-	var client hubClient
+	cfg := g.config
+	source := hubSource{verifier: g.verifier}
+	if enrollment == nil {
+		cfg, err = readConfig(g.home)
+	} else {
+		source.fingerprint, source.repo = enrollment.fingerprint, enrollment.repo
+	}
 	var binding string
 	if err == nil {
-		client, binding, err = cfg.hubSnapshot(g.home)
+		source.hubClient, binding, err = cfg.hubSnapshot(g.home)
 	}
 	unlock()
 	if err != nil {
@@ -240,10 +249,6 @@ func (g *Gate) sync(ctx context.Context, requireCachedPolicy bool, fingerprint, 
 		return err
 	}
 	confirmation := storedPolicy{HubConfirmedAt: g.now().UTC(), HubBinding: binding}
-	source := hubSource{
-		hubClient: client, verifier: g.verifier,
-		fingerprint: fingerprint, repo: repo,
-	}
 	return g.load(ctx, source, confirmation, requireCachedPolicy)
 }
 
