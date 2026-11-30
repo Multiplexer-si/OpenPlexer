@@ -6,16 +6,16 @@ The harness exists for [issue #17](https://github.com/Multiplexer-si/OpenPlexer/
 
 ## Run it
 
-You need `claude`, `codex`, and `go` on `PATH`, and both agents signed in. Run the command from the root of the repository, in a plain terminal.
+You need `claude`, `codex`, and `go` on `PATH`. Sign in to Claude Code for its scenarios. Export `CODEX_API_KEY` with access to `gpt-6-luna` for the Codex scenarios. Run the command from the root of the repository, in a plain terminal.
 
 ```sh
 go run ./test/realagent run
 ```
 
-The harness refuses to run when `CLAUDECODE` or `CODEX_THREAD_ID` is set. Those variables mean that the shell belongs to a Claude Code or Codex session, and the agents would inherit that session's variables. To run the harness from an agent session, start it with a clean environment:
+The harness refuses to run when `CLAUDECODE` or `CODEX_THREAD_ID` is set. Those variables mean that the shell belongs to a Claude Code or Codex session, and the agents would inherit that session's variables. To run only Claude Code scenarios from an agent session, start the harness with a clean environment.
 
 ```sh
-env -i HOME="$HOME" USER="$USER" PATH="$PATH" SHELL="$SHELL" TMPDIR="$TMPDIR" OPENPLEXER_BIN_DIR="${OPENPLEXER_BIN_DIR:-}" go run ./test/realagent run
+env -i HOME="$HOME" USER="$USER" PATH="$PATH" SHELL="$SHELL" TMPDIR="$TMPDIR" OPENPLEXER_BIN_DIR="${OPENPLEXER_BIN_DIR:-}" go run ./test/realagent run -agent claude
 ```
 
 Flags of `run`:
@@ -28,7 +28,7 @@ Flags of `run`:
 
 The command builds `./apps/openplexer` into a temporary directory, prints one line for each run, and exits with status 1 if a run fails. Set `OPENPLEXER_BIN_DIR` to the absolute path of a directory containing a prebuilt `openplexer`. The report then records its `--version` output.
 
-Before the first scenario of an agent, the command checks sign-in with `claude auth status` or `codex login status`. If the agent is not signed in, no scenario of that agent starts.
+Before the first scenario, the command checks `claude auth status` for Claude Code and checks for `CODEX_API_KEY` for Codex. If the check fails, no scenario of that agent starts. Codex checks the key with the provider during the session.
 
 `go run ./test/realagent trust` checks the Codex trust step of an installed hook and prints a report. It makes no model call, so it costs nothing. [The Codex trust step](#the-codex-trust-step) describes it.
 
@@ -108,27 +108,28 @@ The harness passes no `--allowedTools`, so no permission rule approves a tool. A
 
 The harness runs `openplexer install codex --project <project>`, which writes `project/.codex/hooks.json`. Codex reads that file only in a project that `$CODEX_HOME/config.toml` trusts, and the harness never writes your `~/.codex/config.toml`. So the harness reads the installed file and passes each event in it to Codex as a session flag, `-c hooks.<Event>=<the entry as TOML>`. The trust step compares the hash of each installed handler with its hash in the session flags. [The Codex trust step](#the-codex-trust-step)
 
-The harness passes these flags to `codex`. They come from the help of `codex-cli 0.167.1`, and `0.169.0` accepted them too.
+The harness passes these flags to `codex`.
 
 | Flag | Reason |
 |---|---|
 | `exec --json` | Runs one prompt non-interactively and prints events as JSON lines. The prompt comes on standard input. |
 | `--ephemeral` | Writes no session files. |
 | `--skip-git-repo-check` | The throwaway project is not a Git repository, and `codex exec` refuses to run outside one without this flag. |
-| `--ignore-user-config` | Does not load `~/.codex/config.toml`. Codex still reads its sign-in from `~/.codex`. |
+| `--ignore-user-config` | Skips `config.toml` in the Codex home. |
 | `--ignore-rules` | Does not load your execpolicy `.rules` files, so a rule that allows a command cannot change a run. |
 | `--dangerously-bypass-hook-trust` | Runs the hook without the trust step, for this run only. A trust record must be in `$CODEX_HOME/config.toml`, and Codex ignores one in a session flag. |
-| `--disable plugins`, `--disable remote_plugin`, `--disable apps`, `--disable shell_snapshot` | Stops Codex from syncing plugins and app tools into `~/.codex`, and from writing a shell snapshot there. A run without these flags replaced a plugin version in `~/.codex/plugins/cache`. |
+| `--disable plugins`, `--disable remote_plugin`, `--disable apps`, `--disable shell_snapshot` | Turns off plugin sync, app tools, and shell snapshots. A run with the usual home and without these flags replaced a plugin version in `~/.codex/plugins/cache`. |
 | `-m gpt-6-luna -c model_reasoning_effort="low"` | The cheapest model, with the least reasoning. |
 | `-s workspace-write` | Runs each shell command in the macOS Seatbelt sandbox, where a command can write only in the workspace. |
 | `-c sandbox_workspace_write.network_access=false` | Blocks network access from commands. |
 | `-c sandbox_workspace_write.exclude_tmpdir_env_var=true`, `-c sandbox_workspace_write.exclude_slash_tmp=true` | Removes `$TMPDIR` and `/tmp` from the writable roots. The Codex configuration reference says that `workspace-write` includes them otherwise. The run directory is in `$TMPDIR`, so a command could then write outside the project. |
+| `-c shell_environment_policy.exclude=["CODEX_API_KEY"]` | Keeps the key out of shell commands run by the model. |
 | `-c approval_policy="never"` | Never asks for approval. A command or patch that needs approval fails, and Codex does not ask to run it outside the sandbox. |
 | `-c sqlite_home=<run>/state`, `-c log_dir=<run>/state/log` | Codex writes its state and log databases in the run directory instead of `~/.codex`. |
 | `-C <run>/project` | Sets the workspace to the throwaway project. |
 | `-c hooks.<Event>=[...]` | The hook entries from `project/.codex/hooks.json`. Install writes one handler each for `PreToolUse` and `SessionStart`. |
 
-The harness adds `OPENPLEXER_HOME=<run>/home` to the environment of `codex`, as for Claude Code.
+The harness adds `CODEX_HOME=<run>/state` and `OPENPLEXER_HOME=<run>/home` to the Codex environment. Codex gets its API key through `CODEX_API_KEY` in that environment.
 
 ### The Codex trust step
 
@@ -139,7 +140,7 @@ Codex runs a hook only after you trust it, and it reads the hooks of a project o
 trusted_hash = "sha256:<hex>"
 ```
 
-A real session needs your sign-in in `~/.codex`, and the harness must not write `~/.codex/config.toml`. So the harness checks the trust step without a model, through the JSON-RPC interface of `codex app-server`, which is the interface that the Codex interface itself uses. Before each Codex session, and in `realagent trust`, it starts `codex app-server` with `CODEX_HOME` set to an empty directory in the run directory, and checks each step:
+The harness checks trust without a model through the JSON-RPC interface of `codex app-server`. Before each Codex session, and in `realagent trust`, it starts `codex app-server` with `CODEX_HOME` set to an empty directory in the run directory. It checks these steps.
 
 1. `hooks/list` for the project, which nothing trusts yet, lists no hook.
 2. `config/batchWrite` trusts the project. `hooks/list` must list one handler per installed event, each from the project file with the status `untrusted` and a hash.
@@ -159,7 +160,9 @@ Before and after each run, the harness takes the SHA-256 of every file, and the 
 - `~/.claude/.credentials.json`, `~/.claude/settings.json`, `~/.claude/settings.local.json`, and `~/.claude/hooks/`, or the same names in `$CLAUDE_CONFIG_DIR`
 - `~/.codex/config.toml`, `~/.codex/hooks.json`, `~/.codex/auth.json`, `~/.codex/rules/`, and `~/.codex/plugins/`, or the same names in `$CODEX_HOME`
 
-On macOS, Claude Code keeps its sign-in in the Keychain and uses `.credentials.json` only when the Keychain is not there. The guard does not read the Keychain. The harness never writes these paths. A Codex process that refreshes its sign-in during a run changes `auth.json` and fails the run too, so a failure of that kind needs a look before you call it a leak.
+On macOS, Claude Code keeps its sign-in in the Keychain and uses `.credentials.json` only when the Keychain is not there. The guard does not read the Keychain. The harness never writes these paths.
+
+Codex CLI 0.172.0 still reads `$CODEX_HOME/hooks.json` with `--ignore-user-config`. Both harnesses start sessions with a new Codex home inside the run directory. A saved Codex sign-in stays in its original home. The harnesses use `CODEX_API_KEY` from the environment and never copy or print credentials.
 
 The lists below come from a trace of the files that changed under `~/.claude`, `~/.claude.json`, `~/.config`, `~/.codex`, and `/tmp/claude-<uid>` during the stub runs of 2026-11-17, and from a list of the files under `~/.codex` that changed during the runs of 2026-11-18.
 
@@ -173,7 +176,7 @@ Claude Code `2.1.326`, from 5 stub runs on 2026-11-17:
 
 No run added a project entry to `~/.claude.json`, and `~/.claude/settings.json` kept its hash.
 
-Codex `0.169.0`, from 5 stub runs on 2026-11-17 and 6 runs on 2026-11-18, with the flags above:
+Codex `0.169.0`, from 5 stub runs on 2026-11-17 and 6 runs on 2026-11-18, before sessions used a separate Codex home:
 
 - `~/.codex/tmp/arg0-macos/codex-arg0<random>/`, a helper directory. `codex exec` removes its own when it exits. `codex --version` and `codex login status`, which the harness runs before a session, leave theirs. The next Codex start removes it, and also removes the helper directory of any other Codex process that has exited. So a run can remove a stale helper directory that another Codex process left.
 - `~/.codex/models_cache.json`, a cache that Codex can refresh at start. Other Codex processes on the test machine refresh it too, so the trace cannot tell which process wrote it.

@@ -14,6 +14,7 @@ func CodexArgs(project, state, model string, hooks []string) []string {
 		"-c", "sandbox_workspace_write.network_access=false",
 		"-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
 		"-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+		"-c", `shell_environment_policy.exclude=["CODEX_API_KEY"]`,
 		"-c", `approval_policy="never"`,
 		"-c", "sqlite_home=" + strconv.Quote(state),
 		"-c", "log_dir=" + strconv.Quote(filepath.Join(state, "log")),

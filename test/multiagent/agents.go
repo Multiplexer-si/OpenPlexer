@@ -54,6 +54,11 @@ func (p *participant) prepare() error {
 	}
 	if p.name == "claude" {
 		p.env = agentcli.ClaudeEnv(p.env, p.path("state"))
+	} else if p.name == "codex" {
+		p.env = append(p.env, "CODEX_HOME="+p.path("state"))
+		if key, ok := os.LookupEnv("CODEX_API_KEY"); ok {
+			p.env = append(p.env, "CODEX_API_KEY="+key)
+		}
 	}
 	return nil
 }

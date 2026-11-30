@@ -136,6 +136,43 @@ func TestHooksOverridesWrapsEachCommand(t *testing.T) {
 	}
 }
 
+func TestCodexSessionIsolatesUserHooks(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", filepath.Join(root, "user"))
+	t.Setenv("CODEX_HOME", filepath.Join(root, "user-codex"))
+	t.Setenv("CODEX_API_KEY", "offline-placeholder")
+	d := runSetup{project: filepath.Join(root, "project"), state: filepath.Join(root, "state"),
+		home: filepath.Join(root, "openplexer"), codexSessionHooks: []string{"-c", "hooks.SessionStart=[]"}}
+	cmd, err := codex.prepare(t.Context(), d, scenario{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := cmd.Environ()
+	if !slices.Contains(env, "CODEX_HOME="+d.state) {
+		t.Error("Codex session is missing a run-local CODEX_HOME")
+	}
+	if !slices.Contains(env, "CODEX_API_KEY=offline-placeholder") {
+		t.Error("Codex session did not inherit environment auth")
+	}
+	for _, arg := range []string{"--ignore-user-config", `shell_environment_policy.exclude=["CODEX_API_KEY"]`, "hooks.SessionStart=[]"} {
+		if !slices.Contains(cmd.Args, arg) {
+			t.Errorf("Codex session is missing %s", arg)
+		}
+	}
+}
+
+func TestClaudeSessionOmitsCodexKey(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_API_KEY", "offline-placeholder")
+	cmd, err := claude.prepare(t.Context(), runSetup{}, scenario{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(cmd.Environ(), "CODEX_API_KEY=offline-placeholder") {
+		t.Error("Claude session inherited Codex auth")
+	}
+}
+
 func TestOfflineCommandQuotesTheProfile(t *testing.T) {
 	got := offlineCommand("/bin/op hook claude-code pre-tool")
 	want := "/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)' /bin/op hook claude-code pre-tool"

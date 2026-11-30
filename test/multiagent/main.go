@@ -162,7 +162,7 @@ func (r *run) steps() []step {
 
 func (r *run) prepare(ctx context.Context, record *report) error {
 	if !filepath.IsAbs(os.Getenv("HOME")) {
-		return errors.New("HOME must be set to an absolute path to use the existing agent sign-ins")
+		return errors.New("HOME must be set to an absolute path to use the existing Claude sign-in")
 	}
 	binaries := make([]string, 2)
 	for i, agent := range []string{"claude", "codex"} {

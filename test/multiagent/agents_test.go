@@ -11,7 +11,8 @@ import (
 	"github.com/multiplexer-si/openplexer/test/internal/agentcli"
 )
 
-func TestAgentEnvironmentUsesRealHome(t *testing.T) {
+func TestAgentEnvironmentIsolatesCodexHome(t *testing.T) {
+	const keyEntry = "CODEX_API_KEY=offline-placeholder"
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USER", "tester")
@@ -20,6 +21,7 @@ func TestAgentEnvironmentUsesRealHome(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	t.Setenv("CLAUDE_CONFIG_DIR", "other-claude-home")
 	t.Setenv("CODEX_HOME", "other-codex-home")
+	t.Setenv("CODEX_API_KEY", "offline-placeholder")
 	t.Setenv("UNRELATED_ENV", "do not inherit")
 	r := run{dir: t.TempDir()}
 	for _, name := range []string{"claude", "codex"} {
@@ -31,9 +33,11 @@ func TestAgentEnvironmentUsesRealHome(t *testing.T) {
 			"TMPDIR=" + os.Getenv("TMPDIR"), "OPENPLEXER_HOME=" + p.home}
 		if name == "claude" {
 			want = append(want, "CLAUDE_CODE_TMPDIR="+p.path("state"), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+		} else {
+			want = append(want, "CODEX_HOME="+p.path("state"), keyEntry)
 		}
 		if !slices.Equal(p.env, want) {
-			t.Fatalf("%s environment = %q, want %q", name, p.env, want)
+			t.Errorf("%s environment differs from the expected home and auth settings", name)
 		}
 	}
 }
