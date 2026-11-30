@@ -42,6 +42,28 @@ func TestAgentEnvironmentIsolatesCodexHome(t *testing.T) {
 	}
 }
 
+func TestCodexSessionRejectsExternalHooks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	r := run{dir: t.TempDir()}
+	stub := filepath.Join(r.dir, "codex")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\n/bin/cat\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := r.newParticipant("codex", "codex", "model", "dev-b", stub)
+	if err := p.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(p.project, ".codex", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(hooks), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFake(t, hooks, []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}`))
+	const output = `{"type":"item.completed","item":{"id":"item_2","type":"error","message":"clamping SessionEnd hook timeout to 3s in ~/.codex/hooks.json"}}` + "\n"
+	if err := r.runAgent(t.Context(), p, "deny", output); err == nil || !strings.Contains(err.Error(), "hooks.json outside the run directory") {
+		t.Fatalf("expected a failure for external hooks, got %v", err)
+	}
+}
+
 func TestClaudeSessionPathsAreGuardedAndCleaned(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

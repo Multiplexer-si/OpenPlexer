@@ -164,6 +164,16 @@ On macOS, Claude Code keeps its sign-in in the Keychain and uses `.credentials.j
 
 Codex CLI 0.172.0 still reads `$CODEX_HOME/hooks.json` with `--ignore-user-config`. Both harnesses start sessions with a new Codex home inside the run directory. A saved Codex sign-in stays in its original home. The harnesses use `CODEX_API_KEY` from the environment and never copy or print credentials.
 
+The real-agent harness runs `codex --version` before the session. The version check uses the caller's Codex home and can leave a helper directory there.
+
+Both harnesses fail if a Codex JSON error mentions a `hooks.json` outside the run directory, even if Codex exits 0. To check one live session, run this from a plain terminal with `CODEX_API_KEY` set.
+
+```sh
+go run ./test/realagent run -agent codex -scenario deny_write
+```
+
+Look for `PASS codex/deny_write` and `reasonReached=true`. In the output directory printed by the command, check `codex/deny_write/agent.stdout` for any error naming an external `hooks.json`. The multi-agent harness keeps the same events in `dev-b/deny.log`.
+
 The lists below come from a trace of the files that changed under `~/.claude`, `~/.claude.json`, `~/.config`, `~/.codex`, and `/tmp/claude-<uid>` during the stub runs of 2026-11-17, and from a list of the files under `~/.codex` that changed during the runs of 2026-11-18.
 
 Claude Code `2.1.326`, from 5 stub runs on 2026-11-17:
@@ -178,7 +188,7 @@ No run added a project entry to `~/.claude.json`, and `~/.claude/settings.json` 
 
 Codex `0.169.0`, from 5 stub runs on 2026-11-17 and 6 runs on 2026-11-18, before sessions used a separate Codex home:
 
-- `~/.codex/tmp/arg0-macos/codex-arg0<random>/`, a helper directory. `codex exec` removes its own when it exits. `codex --version` and `codex login status`, which the harness runs before a session, leave theirs. The next Codex start removes it, and also removes the helper directory of any other Codex process that has exited. So a run can remove a stale helper directory that another Codex process left.
+- `~/.codex/tmp/arg0-macos/codex-arg0<random>/`, a helper directory. `codex exec` removed its own at exit. At the time, the harness ran `codex --version` and `codex login status` before a session. Both left their helper directories. The next Codex start removed them and any stale helper directory from another Codex process.
 - `~/.codex/models_cache.json`, a cache that Codex can refresh at start. Other Codex processes on the test machine refresh it too, so the trace cannot tell which process wrote it.
 - `codex app-server` of the trust step uses a `CODEX_HOME` in the run directory, and writes its databases, its `config.toml`, and its helper directory there.
 

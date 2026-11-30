@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -170,6 +171,50 @@ func TestClaudeSessionOmitsCodexKey(t *testing.T) {
 	}
 	if slices.Contains(cmd.Environ(), "CODEX_API_KEY=offline-placeholder") {
 		t.Error("Claude session inherited Codex auth")
+	}
+}
+
+func TestCodexSessionChecksHookDiagnostics(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("PATH", root)
+	t.Setenv("CODEX_API_KEY", "")
+	if err := os.WriteFile(filepath.Join(root, "codex"), []byte("#!/bin/sh\n/bin/cat\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d := runSetup{project: filepath.Join(root, "project"), state: filepath.Join(root, "live state")}
+	if err := os.Mkdir(d.project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const event = `{"type":"item.completed","item":{"id":"item_2","type":"error","message":%q}}`
+	const externalMessage = "clamping SessionEnd hook timeout to 3s in ~/.codex/hooks.json"
+	externalEvent := fmt.Sprintf(event, externalMessage)
+	for _, tc := range []struct {
+		name, output string
+		wantProblem  bool
+	}{
+		{"user home", externalEvent, true},
+		{"custom home", fmt.Sprintf(event, "failed to parse hooks config "+root+"-other/user config/hooks.json: invalid JSON"), true},
+		{"run home", fmt.Sprintf(event, "clamping SessionEnd hook timeout to 3s in "+filepath.Join(d.state, "hooks.json")), false},
+		{"backup file", fmt.Sprintf(event, "read ~/.codex/hooks.json.bak"), false},
+		{"non-error item", strings.Replace(externalEvent, `"type":"error"`, `"type":"agent_message"`, 1), false},
+		{"wrong case", strings.Replace(externalEvent, `"message"`, `"Message"`, 1), false},
+		{"duplicate member", strings.Replace(externalEvent, `"message":`, `"message":"another message","message":`, 1), false},
+		{"unknown member", strings.Replace(externalEvent, `"message":`, `"extra":0,"message":`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := scenario{prompt: "non-JSON stderr or other output\n" + tc.output + "\n"}
+			res := &result{}
+			if err := runAgent(t.Context(), codex, s, d, res, t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+			hasProblem := slices.ContainsFunc(res.Problems, func(problem string) bool {
+				return strings.Contains(problem, "hooks.json outside the run directory")
+			})
+			if hasProblem != tc.wantProblem {
+				t.Errorf("external hook problem = %t, want %t", hasProblem, tc.wantProblem)
+			}
+		})
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,7 +95,7 @@ func (r *run) runAgent(ctx context.Context, p participant, name, prompt string) 
 	cmd := child(ctx, p.project, p.env, p.bin, args...)
 	cmd.Stdin = strings.NewReader(prompt)
 	log := p.path(name + ".log")
-	file, err := os.OpenFile(log, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	file, err := os.OpenFile(log, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -110,6 +111,14 @@ func (r *run) runAgent(ctx context.Context, p participant, name, prompt string) 
 	}()
 	if err := cmd.Wait(); err != nil {
 		return fmt.Errorf("%s %s session: %w (log %s)", p.name, name, errors.Join(err, ctx.Err()), log)
+	}
+	if p.name == "codex" {
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		if err := agentcli.CheckCodexHookSources(file, r.dir); err != nil {
+			return fmt.Errorf("%s %s session: %w (log %s)", p.name, name, err, log)
+		}
 	}
 	return nil
 }

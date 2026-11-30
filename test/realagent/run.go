@@ -331,6 +331,11 @@ func runAgent(ctx context.Context, a agent, s scenario, d runSetup, res *result,
 	if err := os.WriteFile(filepath.Join(outDir, "agent.stderr"), stderr.Bytes(), 0o644); err != nil {
 		return err
 	}
+	if a.name == "codex" {
+		if err := agentcli.CheckCodexHookSources(bytes.NewReader(stdout.Bytes()), filepath.Dir(d.project)); err != nil {
+			res.Problems = append(res.Problems, err.Error())
+		}
+	}
 	said, tools := a.feedback(stdout.Bytes(), stderr.Bytes())
 	if s.reason != "" {
 		res.ReasonReachedAgent = strings.Contains(tools, s.reason)
