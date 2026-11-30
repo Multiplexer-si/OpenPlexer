@@ -115,27 +115,36 @@ func TestOnboardingSourcePin(t *testing.T) {
 }
 
 func TestOnboardingEdgeCaseGuidance(t *testing.T) {
-	backoff := []string{
-		"After a failed automatic sync, `openplexer policy check-session` skips retries during a five-second back-off",
-		"Run `openplexer policy sync` to retry at once",
-	}
+	const backoff = "After a failed automatic sync, `openplexer policy check-session` skips retries " +
+		"during a five-second back-off for that home."
+	const retry = "Run `openplexer policy sync` to retry at once"
 	for _, check := range []struct {
 		name, page, heading string
 		phrases             []string
 	}{
 		{"discarded-approval", "onboarding.md", "Recover a join or stale policy", []string{
-			"still lists it as `pending_approval` after discard",
-			"same link returns HTTP 409 even from the same checkout",
-			"lead must revoke the invite and issue a new link",
+			"This clears the local reservation and staged state. " +
+				"If the invite was waiting for approval, the hub still lists it as `pending_approval` after discard. " +
+				"The same link returns HTTP 409 even from the same checkout. " +
+				"The lead must revoke the invite and issue a new link.",
 		}},
 		{"conflict-reservation", "onboarding.md", "Recover a join or stale policy", []string{
-			"A join that returns HTTP 409 leaves a local reservation",
-			"first discard after the conflict prints `discarded the pending join`",
+			"A join that returns HTTP 409 leaves a local reservation. " +
+				"The first discard after the conflict prints `discarded the pending join`. " +
+				"Discard that reservation before using the new link.",
 		}},
-		{"onboarding-back-off", "onboarding.md", "Recover a join or stale policy", backoff},
-		{"walkthrough-back-off", "working.md", "Check freshness with the daemon stopped", backoff},
+		{"onboarding-back-off", "onboarding.md", "Recover a join or stale policy", []string{
+			backoff,
+			"Restore access to the hub or check with the lead about credentials or keys. " +
+				retry + ". Expect `policy: verified` and a new hub confirmation.",
+		}},
+		{"walkthrough-back-off", "working.md", "Check freshness with the daemon stopped", []string{
+			backoff,
+			retry + " when the hub is reachable.",
+		}},
 		{"worker-lead-row", "onboarding.md", "Developer: sync and check access", []string{
-			"In the Worker trial, the list also shows `mem-lee  role lead  no recent observation`",
+			"After sync, expect a row like `mem-ana  role member  policy v2  last check-in just now`. " +
+				"In the Worker trial, the list also shows `mem-lee  role lead  no recent observation`.",
 		}},
 	} {
 		t.Run(check.name, func(t *testing.T) {
