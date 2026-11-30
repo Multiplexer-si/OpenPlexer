@@ -226,6 +226,77 @@ func TestRunRejectsMissingCodexAuthBeforeScenario(t *testing.T) {
 	}
 }
 
+func TestRunIsolatesCodexPreflightAndVersion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("PATH", home)
+	t.Setenv("OPENPLEXER_BIN_DIR", home)
+	userCodex := filepath.Join(home, ".codex")
+	if err := os.Mkdir(userCodex, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"auth.json", "hooks.json", "config.toml"} {
+		if err := os.WriteFile(filepath.Join(userCodex, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, script := range map[string]string{
+		"openplexer": `#!/bin/sh
+if [ "$1" = --version ]; then printf 'test build\n'; exit 0; fi
+printf '%s' "$OPENPLEXER_HOME" > "$HOME/scenario-home"
+exit 7
+`,
+		"codex": `#!/bin/sh
+set -eu
+case "$*" in
+  'login --help') test -L "$CODEX_HOME/auth.json"; printf '  status  Show login status\n' ;;
+  'login status') test -L "$CODEX_HOME/auth.json"; printf '%s' "$CODEX_HOME" > "$HOME/login-home" ;;
+  '--version')
+    IFS= read -r login < "$HOME/login-home" || :
+    test ! -L "$login/auth.json"
+    printf '%s' "${CODEX_HOME:-$HOME/.codex}" > "$HOME/version-home"
+    printf 'test codex\n'
+    ;;
+  *) exit 99 ;;
+esac
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := runMain([]string{"-agent", "codex", "-scenario", "deny_write", "-out", t.TempDir()}); code != 1 {
+		t.Fatalf("want exit 1 from stub scenario setup, got %d", code)
+	}
+	marker := func(t *testing.T, name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(home, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	scenarioRoot := filepath.Dir(marker(t, "scenario-home"))
+	for _, name := range []string{"login-home", "version-home"} {
+		t.Run(name, func(t *testing.T) {
+			path := marker(t, name)
+			rel, err := filepath.Rel(scenarioRoot, path)
+			if err != nil || !filepath.IsLocal(rel) {
+				t.Errorf("%s %s is outside the scenario run directory %s", name, path, scenarioRoot)
+			}
+			if name == "login-home" {
+				if _, err := os.Lstat(filepath.Join(path, "auth.json")); !os.IsNotExist(err) {
+					t.Errorf("preflight auth link remained: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestCodexSessionChecksHookDiagnostics(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", t.TempDir())

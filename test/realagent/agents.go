@@ -42,8 +42,10 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func versionOf(bin string) (string, error) {
-	out, err := exec.Command(bin, "--version").CombinedOutput()
+func versionOf(ctx context.Context, bin, dir string, env []string) (string, error) {
+	cmd := exec.CommandContext(ctx, bin, "--version")
+	cmd.Dir, cmd.Env = dir, env
+	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 

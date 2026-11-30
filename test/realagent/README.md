@@ -28,7 +28,7 @@ Flags of `run`:
 
 The command builds `./apps/openplexer` into a temporary directory, prints one line for each run, and exits with status 1 if a run fails. Set `OPENPLEXER_BIN_DIR` to the absolute path of a directory containing a prebuilt `openplexer`. The report then records its `--version` output.
 
-If you select Codex, the harness checks its sign-in before starting any scenario. It checks that the saved `auth.json` resolves to a regular file and runs `codex login status` in a temporary Codex home if the CLI supports it. A failed check ends the run. The harness also runs `claude auth status` before starting any Claude Code scenario.
+If you select Codex, the harness checks its sign-in before starting any scenario. It checks that the saved `auth.json` resolves to a regular file. If the CLI supports it, the harness runs `codex login status` in a Codex home inside the first selected Codex scenario's run directory. It removes the preflight home and its link as soon as the check ends. A failed check ends the run. The harness also runs `claude auth status` before starting any Claude Code scenario.
 
 `go run ./test/realagent trust` checks the Codex trust step of an installed hook and prints a report. It makes no model call, so it costs nothing. [The Codex trust step](#the-codex-trust-step) describes it.
 
@@ -162,7 +162,7 @@ On macOS, Claude Code keeps its sign-in in the Keychain and uses `.credentials.j
 
 Codex CLI 0.172.0 still reads `$CODEX_HOME/hooks.json` with `--ignore-user-config`. Both harnesses start sessions with a new Codex home inside the run directory. The only link to your Codex home is `auth.json`, which points to `$CODEX_HOME/auth.json` if you set `CODEX_HOME`, or `~/.codex/auth.json` otherwise. Codex may refresh the saved token through this link. The harness checks file metadata and leaves the contents to Codex.
 
-The real-agent harness runs `codex --version` before the session. The version check uses the caller's Codex home and can leave a helper directory there.
+The harness leaves the caller's Codex configuration out of the guard. The sign-in, version, trust, and session commands all use run-local Codex homes.
 
 Both harnesses fail if a Codex JSON error or warning names a path outside the run directory ending in `hooks.json` or `config.toml`, even if Codex exits 0. To check one live session, sign in to Codex and run this from a plain terminal.
 
@@ -196,7 +196,7 @@ Both agents:
 
 - `~/.openplexer`. The hook must use `OPENPLEXER_HOME` of the run. The harness refuses to start if `~/.openplexer` exists, and removes it and lists it as `removedOutsideRunDir` if a run creates it.
 
-If you interrupt the harness with Ctrl-C or `SIGTERM`, it stops the agent, removes the run directory and the session leftovers it guards, and exits with status 1 without starting the next scenario. A `SIGKILL` skips that removal.
+If you interrupt the harness with Ctrl-C or `SIGTERM`, it stops the agent, removes the run directory and the session leftovers it guards, and exits with status 1 without starting the next scenario. A `SIGKILL` skips cleanup and can leave a live `auth.json` link in the run directory.
 
 ## Cost
 
