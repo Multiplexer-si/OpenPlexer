@@ -83,19 +83,57 @@ func TestOnboardingCloudflareRedeployGuidance(t *testing.T) {
 	}
 }
 
-func shExample(t *testing.T, page, heading string) string {
+func TestOnboardingSourcePin(t *testing.T) {
+	const want = "4cfa77f08fd10bb7b3d6a977217a50d19a4cbc21"
+	script := shExample(t, "onboarding.md", "Build the binaries")
+	_, checkout, found := strings.Cut(script, "git checkout --detach ")
+	pin, _, end := strings.Cut(checkout, " &&\n")
+	if !found || !end {
+		t.Fatal("missing detached source checkout in the build example")
+	}
+	if pin != want {
+		t.Errorf("source pin = %q, want %s", pin, want)
+	}
+	t.Run("ancestor", func(t *testing.T) {
+		if _, err := os.Stat(filepath.Join(moduleRoot, ".git")); os.IsNotExist(err) {
+			t.Skip("source tree has no Git metadata")
+		}
+		t.Setenv("HOME", t.TempDir())
+		shallow := exec.CommandContext(t.Context(), "git", "-C", moduleRoot, "rev-parse", "--is-shallow-repository")
+		out, err := shallow.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(string(out)) == "true" {
+			t.Skip("shallow checkout may omit the pinned ancestor")
+		}
+		ancestor := exec.CommandContext(t.Context(), "git", "-C", moduleRoot, "merge-base", "--is-ancestor", pin, "HEAD")
+		if err := ancestor.Run(); err != nil {
+			t.Errorf("source pin %q must be an ancestor of HEAD: %v", pin, err)
+		}
+	})
+}
+
+func docSection(t *testing.T, page, heading string) string {
 	t.Helper()
 	doc, err := os.ReadFile(filepath.Join(moduleRoot, "docs", page))
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, section, found := strings.Cut(string(doc), "\n## "+heading+"\n")
-	if found {
-		section, _, _ = strings.Cut(section, "\n## ")
-		_, block, found := strings.Cut(section, "\n```sh\n")
-		if script, _, closed := strings.Cut(block, "\n```"); found && closed {
-			return script
-		}
+	if !found {
+		t.Fatalf("missing section %q in %s", heading, page)
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	return section
+}
+
+func shExample(t *testing.T, page, heading string) string {
+	t.Helper()
+	section := docSection(t, page, heading)
+	_, block, found := strings.Cut(section, "\n```sh\n")
+	if script, _, closed := strings.Cut(block, "\n```"); found && closed {
+		return script
 	}
 	t.Fatalf("missing shell example in %s, section %q", page, heading)
 	return ""
