@@ -620,6 +620,159 @@ func TestJoinChecksMissingRegisteredHomeCaseBeforeContactingHub(t *testing.T) {
 	checkJoinHomeCase(t, f, insensitive, "the home conflicts with another registered checkout")
 }
 
+func TestJoinChecksUnicodeHomeAliasesBeforeContactingHub(t *testing.T) {
+	for _, state := range []string{"pending", "registered"} {
+		t.Run(state, func(t *testing.T) {
+			f := newJoinFixture(t)
+			parent := t.TempDir()
+			original := filepath.Join(parent, "Caf\u00e9")
+			alias := filepath.Join(parent, "CAFE\u0301")
+			if err := os.MkdirAll(filepath.Join(original, "D\u00e9mo"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			aliasHome := filepath.Join(alias, "De\u0301mo")
+			_, err := os.Stat(aliasHome)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			equivalent := err == nil
+			f.req.Home = filepath.Join(original, "D\u00e9mo")
+			conflict := "the home conflicts with another registered checkout"
+			if state == "registered" {
+				if err := projects.Register(f.req.UserHome, f.req.Root, f.req.Home, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Rename(original, filepath.Join(parent, "moved")); err != nil {
+				t.Fatal(err)
+			}
+			if state == "pending" {
+				conflict = "a pending join reserves this checkout or home"
+				invite := f.invite("first-member", true)
+				if result, err := f.join(nil); err != nil || result.PendingID != invite.ID {
+					t.Fatal("could not reserve the first home pending approval")
+				}
+				f.hash = ""
+			}
+			f.req.Root, f.req.Home = t.TempDir(), filepath.Join(aliasHome, "child")
+			f.invite("second-member", false)
+			if equivalent {
+				f.before = func(*http.Request) { t.Fatal("join contacted the hub for a Unicode alias of a claimed home") }
+				if _, err := f.join(nil); err == nil || !strings.Contains(err.Error(), conflict) {
+					t.Fatal("join did not reject the Unicode alias with the expected conflict")
+				}
+				return
+			}
+			if result, err := f.join(nil); err != nil || result.Home == "" {
+				t.Fatal("join did not register a home with a distinct Unicode spelling")
+			}
+		})
+	}
+}
+
+func TestJoinRejectsDanglingRegisteredHomeReferentBeforeContactingHub(t *testing.T) {
+	f := newJoinFixture(t)
+	parent := t.TempDir()
+	registered := filepath.Join(parent, "registered")
+	if err := os.Mkdir(registered, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := projects.Register(f.req.UserHome, t.TempDir(), registered, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(registered, filepath.Join(parent, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	f.req.Home = filepath.Join(parent, "destination")
+	if err := os.Symlink(f.req.Home, registered); err != nil {
+		t.Fatal(err)
+	}
+	f.invite("new-member", false)
+	f.before = func(*http.Request) { t.Fatal("join contacted the hub for a guarded symlink destination") }
+	if _, err := f.join(nil); err == nil || !strings.Contains(err.Error(), "the home conflicts with another registered checkout") {
+		t.Fatal("join did not report a conflict with the registered home")
+	}
+	if _, err := os.Lstat(f.req.Home); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("join created the guarded destination")
+	}
+}
+
+func TestJoinWithUnrelatedRegisteredHomeReplacedByFile(t *testing.T) {
+	f := newJoinFixture(t)
+	brokenRoot, brokenHome := t.TempDir(), t.TempDir()
+	if err := projects.Register(f.req.UserHome, brokenRoot, brokenHome, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(brokenHome); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(brokenHome, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.invite("new-member", false)
+	result, err := f.join(nil)
+	if err != nil || result.Home == "" {
+		t.Fatalf("join did not publish the unrelated home: %v", err)
+	}
+	registry, err := projects.Read(f.req.UserHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(registry.Projects()) != 2 {
+		t.Fatal("join did not preserve the existing registry entry")
+	}
+}
+
+func TestJoinRetriesPendingHomeWithUnicodeAlias(t *testing.T) {
+	f := newJoinFixture(t)
+	parent, err := projects.CanonicalPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(parent, "Caf\u00e9", "D\u00e9mo")
+	alias := filepath.Join(parent, "CAFE\u0301", "De\u0301mo")
+	if err := os.MkdirAll(original, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, aliasErr := os.Stat(alias)
+	if aliasErr != nil && !errors.Is(aliasErr, os.ErrNotExist) {
+		t.Fatal(aliasErr)
+	}
+	if err := os.Rename(filepath.Dir(original), filepath.Join(parent, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	f.req.Home = original
+	invite := f.invite("new-member", true)
+	if result, err := f.join(nil); err != nil || result.PendingID != invite.ID {
+		t.Fatal("could not reserve the home pending approval")
+	}
+
+	f.before = func(*http.Request) { t.Fatal("join contacted the hub for a different pending home") }
+	for _, different := range []string{filepath.Dir(original), filepath.Join(original, "child"), filepath.Join(alias, "child")} {
+		f.req.Home = different
+		if _, err := f.join(nil); err == nil || !strings.Contains(err.Error(), "a pending join reserves a different home") {
+			t.Fatal("retry did not reject a different home")
+		}
+	}
+	f.req.Home = alias
+	if aliasErr != nil {
+		if _, err := f.join(nil); err == nil || !strings.Contains(err.Error(), "a pending join reserves a different home") {
+			t.Fatal("retry did not reject a distinct Unicode spelling")
+		}
+		return
+	}
+	f.before = nil
+	if result, err := f.join(nil); err != nil || result.PendingID != invite.ID || f.redeems != 2 {
+		t.Fatalf("retry with a Unicode alias did not return the original pending approval: %v", err)
+	}
+	if _, err := f.store.ApproveInvite(invite.ID); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.join(nil); err != nil || result.Home != original || result.Status.State != daemon.Verified {
+		t.Fatalf("retry with a Unicode alias returned home %q, policy %s, error %v", result.Home, result.Status.State, err)
+	}
+}
+
 func joinCaseFixture(t *testing.T) (parent string, insensitive bool) {
 	t.Helper()
 	base := t.TempDir()

@@ -115,8 +115,15 @@ func joinHome(j projects.JoinLock, explicit string) (*projects.PendingJoin, stri
 	if err != nil {
 		return nil, "", err
 	}
-	if p != nil && home != p.Home {
-		return nil, "", errors.New("a pending join reserves a different home; resume it or use openplexer join --discard-pending")
+	if p != nil {
+		same, err := projects.SameJoinHome(p.Home, home)
+		if err != nil {
+			return nil, "", err
+		}
+		if !same {
+			return nil, "", errors.New("a pending join reserves a different home; resume it or use openplexer join --discard-pending")
+		}
+		home = p.Home
 	}
 	return p, home, nil
 }
