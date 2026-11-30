@@ -270,6 +270,59 @@ func (s *Service) managerStatus(ctx context.Context) (ServiceStatus, error) {
 	return status, nil
 }
 
+func (s *Service) managerOwnsPID(ctx context.Context, pid int) bool {
+	wantPID := strconv.Itoa(pid)
+	if s.platform == "darwin" {
+		// Check the manager's service list in the same GUI domain.
+		out, err := s.launchctl(ctx, "print", s.domain)
+		return err == nil && launchdServiceOwnsPID(out, s.Name, wantPID)
+	}
+
+	// Looking up the PID resolves it to the unit it belongs to.
+	out, err := s.systemctl(ctx, "status", "--no-pager", "--lines=0", wantPID)
+	if err != nil {
+		return false
+	}
+	header, body, _ := strings.Cut(string(out), "\n")
+	heading := strings.Fields(header)
+	if len(heading) < 2 || heading[1] != s.Name {
+		return false
+	}
+	found := false
+	for line := range strings.Lines(body) {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "Main PID:"); ok {
+			fields := strings.Fields(value)
+			if found || len(fields) == 0 || fields[0] != wantPID {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+func launchdServiceOwnsPID(out []byte, name, pid string) bool {
+	inServices, found := false, false
+	for line := range strings.Lines(string(out)) {
+		line = strings.TrimSpace(line)
+		if !inServices {
+			inServices = line == "services = {"
+			continue
+		}
+		if line == "}" {
+			return found
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 3 && fields[2] == name {
+			if found || fields[0] != pid {
+				return false
+			}
+			found = true
+		}
+	}
+	return false
+}
+
 func managerFields(out []byte, separator string) map[string]string {
 	fields := map[string]string{}
 	for line := range strings.Lines(string(out)) {
