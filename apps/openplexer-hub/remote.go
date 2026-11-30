@@ -27,6 +27,7 @@ const credentialLimit = 4096
 const remoteAdminLimit = 64 << 10
 
 var remoteID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
+var remoteKeyID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 var compactJWS = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
 
 type remoteAdmin struct {
@@ -268,7 +269,7 @@ func (h remoteAdmin) stageKey(purpose string, stdout io.Writer) error {
 	var jwk struct {
 		Kid string `json:"kid"`
 	}
-	if err != nil || len(data) > remoteAdminLimit || jsonv2.Unmarshal(data, &jwk) != nil || !remoteID.MatchString(jwk.Kid) {
+	if err != nil || len(data) > remoteAdminLimit || jsonv2.Unmarshal(data, &jwk) != nil || !remoteKeyID.MatchString(jwk.Kid) {
 		return errors.New("invalid staged key response from hub")
 	}
 	_, err = fmt.Fprintln(stdout, jwk.Kid)
@@ -280,7 +281,7 @@ func (h remoteAdmin) activateKey(purpose, kid string) error {
 	if err != nil {
 		return err
 	}
-	if !remoteID.MatchString(kid) {
+	if !remoteKeyID.MatchString(kid) {
 		return errors.New("activate-key requires a valid --kid")
 	}
 	body, err := json.Marshal(map[string]string{"kid": kid})
