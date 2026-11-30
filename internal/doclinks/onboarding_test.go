@@ -114,6 +114,41 @@ func TestOnboardingSourcePin(t *testing.T) {
 	})
 }
 
+func TestOnboardingEdgeCaseGuidance(t *testing.T) {
+	backoff := []string{
+		"After a failed automatic sync, `openplexer policy check-session` skips retries during a five-second back-off",
+		"Run `openplexer policy sync` to retry at once",
+	}
+	for _, check := range []struct {
+		name, page, heading string
+		phrases             []string
+	}{
+		{"discarded-approval", "onboarding.md", "Recover a join or stale policy", []string{
+			"still lists it as `pending_approval` after discard",
+			"same link returns HTTP 409 even from the same checkout",
+			"lead must revoke the invite and issue a new link",
+		}},
+		{"conflict-reservation", "onboarding.md", "Recover a join or stale policy", []string{
+			"A join that returns HTTP 409 leaves a local reservation",
+			"first discard after the conflict prints `discarded the pending join`",
+		}},
+		{"onboarding-back-off", "onboarding.md", "Recover a join or stale policy", backoff},
+		{"walkthrough-back-off", "working.md", "Check freshness with the daemon stopped", backoff},
+		{"worker-lead-row", "onboarding.md", "Developer: sync and check access", []string{
+			"In the Worker trial, the list also shows `mem-lee  role lead  no recent observation`",
+		}},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			section := docSection(t, check.page, check.heading)
+			for _, phrase := range check.phrases {
+				if !strings.Contains(section, phrase) {
+					t.Errorf("%s section %q omits %q", check.page, check.heading, phrase)
+				}
+			}
+		})
+	}
+}
+
 func docSection(t *testing.T, page, heading string) string {
 	t.Helper()
 	doc, err := os.ReadFile(filepath.Join(moduleRoot, "docs", page))
