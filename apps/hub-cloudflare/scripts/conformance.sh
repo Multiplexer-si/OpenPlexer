@@ -98,16 +98,42 @@ curl -fsS --max-time 5 "$origin/.well-known/jwks.json" > "$state/policy.jwks.jso
 curl -fsS --max-time 5 "$origin/.well-known/audit-jwks.json" > "$state/audit.jwks.json"
 printf 'Authorization: Bearer %s\nOpenPlexer-Operator-Token: %s\n' \
   "$(cat "$state/lead.token")" "$operator_token" > "$state/wrap.headers"
+wrap_headers="$state/wrap.headers"
 wrap_admin() {
-  curl -fsS --max-time 10 -H "@$state/wrap.headers" "$@" "$origin/api/v1/admin/wrapping-key"
+  curl -fsS --max-time 10 -H "@$wrap_headers" "$@" "$origin/api/v1/admin/wrapping-key"
 }
+rotate_wrap_key() {
+  wrap_admin -X PUT -H 'Content-Type: application/json' --data "{\"wrap_key_id\":\"$1\"}"
+}
+restart_with_wrap_bindings() {
+  stop_wrangler
+  printf '%s\n' "WRAP_KEY_V2=$wrap_key_v2" "WRAP_ROTATION_TOKEN=$operator_token" "$@" > "$state/test.env"
+  start_wrangler
+  check_health
+}
+admin add-member --id wrap-second-lead --role lead > "$state/wrap-second-lead.token"
+printf 'Authorization: Bearer %s\nOpenPlexer-Operator-Token: %s\n' \
+  "$(cat "$state/wrap-second-lead.token")" "$operator_token" > "$state/wrap-second.headers"
+
 test "$(wrap_admin)" = '{"wrap_key_ids":["v1"]}'
-test "$(wrap_admin -X PUT -H 'Content-Type: application/json' --data '{"wrap_key_id":"v2"}')" = '{"wrap_key_ids":["v2"]}'
+test "$(rotate_wrap_key v2)" = '{"wrap_key_ids":["v2"]}'
 test "$(wrap_admin)" = '{"wrap_key_ids":["v2"]}'
-stop_wrangler
-printf 'WRAP_KEY_V2=%s\nWRAP_ROTATION_TOKEN=%s\n' "$wrap_key_v2" "$operator_token" > "$state/test.env"
-start_wrangler
-check_health
+
+# A second operator rotates back after the status check and before deletion.
+test "$(wrap_headers="$state/wrap-second.headers" rotate_wrap_key v1)" = '{"wrap_key_ids":["v1"]}'
+restart_with_wrap_bindings
+test "$(curl -sS --max-time 10 -H "@$wrap_headers" -o "$state/stranded-wrap.json" \
+  -w '%{http_code}' "$origin/api/v1/audit/export")" = 503
+test "$(cat "$state/stranded-wrap.json")" = '{"error":"Missing WRAP_KEY_V1"}'
+
+# Restore the original secret and verify signing before the first operator tries again.
+restart_with_wrap_bindings "WRAP_KEY_V1=$wrap_key_v1"
+admin export --out "$state/recovered-audit"
+"$state/bin/openplexer-verify" --export "$state/recovered-audit/export.json" --jwks "$state/audit.jwks.json" \
+  --checkpoint "$state/recovered-audit/checkpoint.jws" > /dev/null
+test "$(rotate_wrap_key v2)" = '{"wrap_key_ids":["v2"]}'
+test "$(wrap_admin)" = '{"wrap_key_ids":["v2"]}'
+restart_with_wrap_bindings
 if grep -Fq 'env.WRAP_KEY_V1' "$state/wrangler.log"; then
   echo "Old wrapping key binding survived the Wrangler restart" >&2
   exit 1

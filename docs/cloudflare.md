@@ -272,6 +272,8 @@ Developers can run `openplexer policy sync` and `openplexer policy status` to ch
 
 ### Rotate the wrapping key
 
+Choose one operator for this Worker before you start. Wait for any earlier wrapping-key rotations or secret changes to finish. Only the designated operator runs these steps and handles retries. Keep the rotation token with that operator until they remove its binding in step 4. A status response can go stale if someone else rotates before the old secret is deleted.
+
 1. Run a Worker build that supports wrapping key rotation. Keep `WRAP_KEY_V1` loaded. From the Worker directory, create and add a new wrapping secret and a separate operator token.
 
    ```sh
@@ -313,6 +315,16 @@ Developers can run `openplexer policy sync` and `openplexer policy status` to ch
    ```
 
 4. Publish a higher policy version and export a fresh checkpoint. Verify the policy with `openplexer policy sync` and the checkpoint with `openplexer-verify`, using the existing pins. Delete `WRAP_ROTATION_TOKEN` with `npx wrangler secret delete WRAP_ROTATION_TOKEN`. Remove the temporary header and operator token files. For later rotations, use the next unused version and keep each loaded version's secret value fixed.
+
+#### Restore a deleted wrapping secret
+
+If another operator rotated back to `v1` before you deleted `WRAP_KEY_V1`, operations that need to sign can fail with `Missing WRAP_KEY_V1`. From the Worker directory, restore the original secret from its protected copy.
+
+```sh
+npx wrangler secret put WRAP_KEY_V1 < "$credentials/wrap-key-v1"
+```
+
+Wait for other wrapping-key operations to finish. Have the designated operator repeat steps 2 to 4 with the existing `v2` secret.
 
 ## 9. Revoke a member
 
