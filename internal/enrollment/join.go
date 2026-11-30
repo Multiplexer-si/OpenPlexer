@@ -304,7 +304,7 @@ func syncEnrollment(ctx context.Context, path string, id identity, fingerprint s
 	if err != nil {
 		return Result{}, fmt.Errorf("initial policy sync: %w", err)
 	}
-	if status.State != daemon.Verified || !gate.MatchesEnrollment(id.Origin, id.Receipt.ProjectID, id.Receipt.MemberID, id.TokenHash) {
+	if status.State != daemon.Verified {
 		return Result{}, errors.New("the joined home has no verified policy for its enrollment")
 	}
 	grants, temporary := gate.EnrollmentGrants()

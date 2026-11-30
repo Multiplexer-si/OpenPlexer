@@ -218,6 +218,63 @@ func TestJoinLostResponsesAndApproval(t *testing.T) {
 	}
 }
 
+func TestJoinRetryPreservesPolicyWhenCredentialChanges(t *testing.T) {
+	f := newJoinFixture(t)
+	f.invite("new-member", false)
+	now := time.Now()
+	f.req.Now = func() time.Time { return now }
+	joined, err := f.join(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(joined.Home, "policy.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := f.store.AddMember("other-member", hub.Member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Let the real hub handle a policy request from either member.
+	http.DefaultTransport = joinTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/api/v1/projects/demo/policy.bundle" && req.Header.Get("Authorization") == "Bearer "+replacement {
+			res := httptest.NewRecorder()
+			f.handler.ServeHTTP(res, req)
+			if res.Code != http.StatusOK {
+				t.Fatalf("hub refused the replacement member's policy request (HTTP %d)", res.Code)
+			}
+			return res.Result(), nil
+		}
+		return f.request(req)
+	})
+	now = now.Add(time.Minute)
+	changed := false
+	f.req.Now = func() time.Time {
+		// Open has read the enrollment config when it first reads the clock.
+		if !changed {
+			if err := daemon.Configure(joined.Home, daemon.Settings{Token: replacement}); err != nil {
+				t.Fatal(err)
+			}
+			changed = true
+		}
+		return now
+	}
+	if _, err := f.join(nil); err == nil {
+		t.Error("retry succeeded across a credential change")
+	}
+	if !changed {
+		t.Fatal("retry did not reach the configuration change")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("retry rewrote cached policy after the credential changed")
+	}
+}
+
 func TestJoinPinMismatchAndStagedRotation(t *testing.T) {
 	f := newJoinFixture(t)
 	f.invite("new-member", false)
