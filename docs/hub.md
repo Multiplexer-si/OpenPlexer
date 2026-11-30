@@ -1,9 +1,10 @@
 # Run the single-team hub
 
 `openplexer-hub` serves signed policy bundles, Room events, and audit exports for one team. Each project names one repository and has one Room with the same ID. All active team members can access every project and Room.
-For a walkthrough from a clean machine to a three-person hub, see [Self-host the OpenPlexer hub](self-host.md).
+For a walkthrough from a clean machine to a team hub, see [Self-host the OpenPlexer hub](self-host.md).
 For the Phase 5 design, see [Cloudflare hub design](cloudflare-hub-design.md).
-For Phase 6 invites, join, and policy freshness, see [Onboarding design](onboarding-design.md).
+For team enrollment, follow the [team onboarding guide](onboarding.md). Use the [invite commands](#invite-a-member) to enroll a member and [check member sync state](#check-member-sync-state) to follow up.
+For the Phase 6 milestone reference, see [Onboarding design](onboarding-design.md).
 
 ## Choose a hub
 
@@ -25,17 +26,18 @@ bin/openplexer-hub serve -data-dir ./hub-data
 
 The server listens on `127.0.0.1:8787` by default. To let teammates connect, put an HTTPS reverse proxy in front of the HTTP listener. Keep the listener on loopback when the proxy runs on the same host. Use `-listen` to change the address.
 
-## Add members and publish a policy
+## Bootstrap a lead and publish a policy
 
-Run the admin commands in another terminal on the hub host. Each command uses the same data directory as `serve` and can run while the server is up.
+Run the admin commands in another terminal on the hub host. Each command uses the same data directory as `serve` and can run while the server is up. For routine enrollment, [invite members](#invite-a-member) after you publish the first policy.
 
 ```sh
-bin/openplexer-hub add-member -data-dir ./hub-data -id mem-lee -role lead
-bin/openplexer-hub add-member -data-dir ./hub-data -id mem-ana
-bin/openplexer-hub add-project -data-dir ./hub-data -id prj-shop -repo api
+umask 077
+tokens=$(mktemp -d "$HOME/openplexer-team.XXXXXX") &&
+  bin/openplexer-hub add-member --data-dir ./hub-data --id mem-lee --role lead > "$tokens/lee.token" &&
+  bin/openplexer-hub add-project --data-dir ./hub-data --id prj-shop --repo api
 ```
 
-`add-member` prints the new bearer token once. Give each token to its member through a private channel. The default role is `member`. A `lead` can publish policy and export the audit log over HTTP. Local admin commands use filesystem access for authorization. To revoke a token, run `bin/openplexer-hub remove-member -data-dir ./hub-data -id mem-ana`. Adding that ID again creates a new token.
+`add-member` prints the new bearer token once. Keep the file private. The default role is `member`. A `lead` can publish policy and export the audit log over HTTP. Local admin commands use filesystem access for authorization. To revoke a token, run `bin/openplexer-hub remove-member -data-dir ./hub-data -id mem-ana`. Adding that ID again creates a new token.
 
 Copy the [minimal JSON bundle example](../spec/policy/v1/examples/bundle/minimal.json) to `bundle.json` and set `repos` to `["api"]`. The bundle's `project_id` and sole `repos` entry must match the project exactly. Use the same repository identifier in the agent's policy queries. IDs for members, projects, and agent sessions start with an ASCII letter or digit and hold up to 128 letters, digits, periods, underscores, or hyphens.
 
@@ -52,7 +54,7 @@ Use HTTPS off loopback. The commands refuse redirects.
 Pass a private regular file with `--token-file` or send the credential on stdin.
 [Deploy the Worker and set its secrets](cloudflare.md).
 
-Set `bootstrap_file` to your saved bootstrap file. The block saves member tokens in a fresh private directory.
+Set `bootstrap_file` to your saved bootstrap file. The block saves the lead token in a fresh private directory.
 
 ```sh
 hub=https://hub.example.com
@@ -62,10 +64,8 @@ tokens=$(mktemp -d "$HOME/openplexer-team.XXXXXX") &&
 (
   set -e
   bin/openplexer-hub init --hub "$hub" --id mem-lee --lead-token-file "$tokens/lee.token" < "$bootstrap_file"
-  bin/openplexer-hub add-member --hub "$hub" --token-file "$tokens/lee.token" --id mem-ana > "$tokens/ana.token"
   bin/openplexer-hub add-project --hub "$hub" --token-file "$tokens/lee.token" --id prj-shop --repo api
   bin/openplexer-hub publish-policy --hub "$hub" --token-file "$tokens/lee.token" --project prj-shop --file bundle.json
-  bin/openplexer-hub remove-member --hub "$hub" --token-file "$tokens/lee.token" --id mem-ana
 )
 ```
 
@@ -90,16 +90,13 @@ The next audit export uses the new audit key. After policy activation, publish a
 
 ## Invite a member
 
-Use the same invite commands with either hub. For a local invite, give the public hub origin.
+Use the invite commands from the [team onboarding guide](onboarding.md#lead-issue-a-private-invite). The Go data-folder commands use `--data-dir` and take `--origin` for creation. The remote commands use `--hub` and a private lead `--token-file` or stdin. Both hubs support the remote invite commands.
 
-```sh
-bin/openplexer-hub invite create --data-dir ./hub-data --origin https://hub.example.com --project prj-shop --member mem-ana
-bin/openplexer-hub invite list --hub "$hub" --token-file "$tokens/lee.token"
-```
+- `invite create` takes `--project` and `--member`. Redirect its one-time link into a fresh private file. `--role lead` grants team-wide admin access. `--expires-in 24h` changes the 48-hour default.
+- `invite list` prints public invite state. Use `--after` with a public ID and `--limit` to page.
+- For `--require-approval`, confirm the public ID with the recipient before running `invite approve` with `--id`. Run `invite revoke` with `--id` to cancel an outstanding invite.
 
-For remote creation, replace `--data-dir` and `--origin` with `--hub` and a lead credential. Creation prints one join link on standard output. Send it over a private channel. Use `--role lead` for team-wide admin access or `--expires-in 24h` to change the 48-hour default.
-
-With `--require-approval`, confirm the public invite ID with the recipient before running `invite approve --id <id>`. Run `invite revoke --id <id>` to cancel an outstanding invite. Use `invite list --after <id> --limit <n>` to page. Publish the member's policy grants after redemption. [Invite and approval rules](onboarding-design.md#1-invite-contract-92)
+Publish the member's policy grants after redemption. [Invite and approval rules](onboarding-design.md#1-invite-contract-92)
 
 ## Check member sync state
 
@@ -211,7 +208,7 @@ Project, policy history, Room, and audit pages default to 25 items and allow up 
 
 ## Invite links
 
-The lead shares `https://hub.example.com/join/<code>#fp=<fingerprint>` through a trusted private channel. The code is 32 random bytes in unpadded base64url. The CLI sends it only in the redeem POST body. Paste the link into the hidden join prompt. Opening it in a browser can expose the code in access logs. HTTPS is required away from loopback. The CLI refuses redirects. [Join a team from an invite](install.md#join-a-team-from-an-invite)
+The lead shares `https://hub.example.com/join/<code>#fp=<fingerprint>` through a trusted private channel. The code is 32 random bytes in unpadded base64url. The CLI sends it only in the redeem POST body. Paste the link into the hidden join prompt. Opening it in a browser can expose the code in access logs. HTTPS is required away from loopback. The CLI refuses redirects. [Join a team from an invite](onboarding.md#developer-claim-the-invite)
 
 The fingerprint is the lowercase SHA-256 hex digest of the canonical UTF-8 JSON for `{"keys":[...]}` from the policy JWKS at `/.well-known/jwks.json`. The CLI accepts a nonempty public P-256 key set up to 64 KiB. It checks the coordinates and requires unique, nonempty key IDs. Each normalized key has only `kty`, `crv`, `kid`, `x`, and `y`. The keys are sorted by `kid` in UTF-8 byte order. JSON whitespace and input key order do not change the fingerprint. The audit JWKS has a separate trust path. [Canonical JSON](../spec/canonical-json/README.md)
 

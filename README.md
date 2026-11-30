@@ -27,7 +27,7 @@ OpenPlexer is the open-source foundation for this coordination, licensed under A
 | If you want to | Read |
 |---|---|
 | Download and verify the binaries | [Install OpenPlexer](docs/install.md) |
-| Try every part on one machine in 15 minutes | [Try OpenPlexer end to end](docs/working.md) |
+| Try every part on one machine | [Try OpenPlexer end to end](docs/working.md) |
 | See the checks and limits for the release candidate | [v0.1.0-rc.1](docs/releases/v0.1.0-rc.1.md) |
 | Understand the ideas behind the four parts | [Concepts](docs/concepts.md) |
 | See how the parts connect, and why the code is split the way it is | [Architecture](docs/architecture.md) |
@@ -36,6 +36,7 @@ OpenPlexer is the open-source foundation for this coordination, licensed under A
 | Load a signed policy on your machine and check an action against it | [Local policy gate](docs/local-policy.md) |
 | Choose a hub for your team | [Compare the Go and Cloudflare hubs](docs/hub.md#choose-a-hub) · [Self-host the Go hub](docs/self-host.md) · [Deploy to Cloudflare](docs/cloudflare.md) |
 | See the design for running a team hub on Cloudflare | [Cloudflare hub design](docs/cloudflare-hub-design.md) |
+| Join a project or enroll a teammate | [Team onboarding guide](docs/onboarding.md) · [Invite commands](docs/hub.md#invite-a-member) · [Member sync state](docs/hub.md#check-member-sync-state) |
 | See the design for invites, joining, and policy freshness | [Onboarding design](docs/onboarding-design.md) |
 | Connect Claude Code to the gate, remove it, or see what its hook cannot see | [Claude Code hooks](docs/hooks-claude-code.md) |
 | Connect Codex to the gate, remove it, or see what its hook cannot see | [Codex hooks](docs/hooks-codex.md) |

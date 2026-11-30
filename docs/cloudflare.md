@@ -1,6 +1,6 @@
 # Deploy the OpenPlexer hub to Cloudflare
 
-Deploy one Worker for your team. Connect Claude Code and Codex as separate members. Then export the team's audit log and verify it offline.
+Deploy one Worker for your team. Invite developers to join with Claude Code or Codex. Then export the team's audit log and verify it offline.
 
 ## 1. Get an account and build the binaries
 
@@ -8,14 +8,10 @@ Use a Cloudflare account with permission to deploy Workers and create Durable Ob
 
 Workers Free allows 100,000 Worker requests per day and 10 ms of CPU per Worker request. It also allows 100,000 Durable Object requests per day. Requests over the free limits fail without overage charges. Use Workers Paid for a team that keeps daemons connected all day. Each connected daemon causes about one Durable Object poll per second, or about 86,400 requests per day. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) [Durable Object pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)
 
-On macOS or Linux, install Git, Go 1.27 or later, make, Node 24, npm 11, curl, OpenSSL, and jq. Use the same checkout for the Worker and the three OpenPlexer binaries.
+On macOS or Linux, install Git, Go 1.27 or later, make, Node 24, npm 11, curl, OpenSSL, and jq. Use the same checkout for the Worker and the three OpenPlexer binaries. Follow [Build the binaries](onboarding.md#build-the-binaries) first.
 
 ```sh
-git clone https://github.com/Multiplexer-si/OpenPlexer.git
-cd OpenPlexer
-make build
-export PATH="$PWD/bin:$PATH"
-cd apps/hub-cloudflare
+cd "$HOME/openplexer-source/apps/hub-cloudflare"
 npm ci
 npx wrangler login
 npx wrangler whoami
@@ -105,52 +101,45 @@ openplexer-hub init --hub "$hub" --token-file "$credentials/bootstrap.token" \
 
 If the init request is interrupted, rerun just the `openplexer-hub init` command. Keep the same `lead_token` path.
 
-The setup block stops at the first error. It writes the new member tokens in a fresh private directory.
+Create a second lead for recovery and add the project. The setup stops at the first error and saves the second token privately.
 
 ```sh
-member_tokens=$(umask 077 && mktemp -d "$credentials/members.XXXXXX") &&
-(
-  set -e
-  umask 077
+umask 077
+second_lead_token=$(mktemp "$credentials/second-lead.XXXXXX") &&
   openplexer-hub add-member --hub "$hub" --token-file "$lead_token" \
-    --id mem-sam --role lead > "$member_tokens/sam.token"
-  openplexer-hub add-member --hub "$hub" --token-file "$lead_token" \
-    --id mem-claude > "$member_tokens/claude.token"
-  openplexer-hub add-member --hub "$hub" --token-file "$lead_token" \
-    --id mem-codex > "$member_tokens/codex.token"
+    --id mem-sam --role lead > "$second_lead_token" &&
   openplexer-hub add-project --hub "$hub" --token-file "$lead_token" \
-    --id prj-demo --repo demo
-)
+    --id prj-demo --repo example-team/hello
 ```
 
-If a token file exists but is empty, the member may have been created. Check with a lead. If the member exists, have the lead remove it first. The Worker protects the last lead from removal. Delete the empty file and retry that `add-member` command.
+If issuance was interrupted and the token was lost, check the roster from the first lead account. Remove an unusable second credential before issuing a replacement. The Worker protects the last lead from removal.
 
-Give the second lead their token through a private channel. Keep the two lead credentials separately so either person can administer the team. Use the second lead's token to check their access before removing the bootstrap secret.
+Give the second lead their token through a private channel. Keep the lead credentials separately so either person can administer the team. Use the second lead's token before removing the bootstrap secret.
 
 ```sh
-openplexer-hub export --hub "$hub" --token-file "$member_tokens/sam.token" \
-  --out "$credentials/second-lead-check"
-npx wrangler secret delete BOOTSTRAP_TOKEN
-rm "$credentials/bootstrap.token"
+openplexer-hub export --hub "$hub" --token-file "$second_lead_token" \
+  --out "$credentials/second-lead-check" &&
+  npx wrangler secret delete BOOTSTRAP_TOKEN &&
+  rm "$credentials/bootstrap.token"
 ```
 
 ## 5. Publish the first policy
 
-This policy grants both developers write access to `src/` in the example repo. Change the project ID, repo, member IDs, or paths together with the setup commands if you use your own names.
+This policy defines the `dev` role with write access to `src/`. Assign the role after the developer joins. Change the project ID and repo together with the setup commands if you use your own names.
 
 ```sh
 cat > "$credentials/policy.json" <<'JSON'
-{"version": 1, "project_id": "prj-demo", "repos": ["demo"],
- "areas": [{"name": "app", "patterns": ["demo:src/**"]}],
+{"version": 1, "project_id": "prj-demo", "repos": ["example-team/hello"],
+ "areas": [{"name": "app", "patterns": ["src/**"]}],
  "roles": {"dev": {"read": [], "write": ["app"], "exec": []}},
- "members": {"mem-claude": "dev", "mem-codex": "dev"}}
+ "members": {}}
 JSON
 openplexer-hub publish-policy --hub "$hub" --token-file "$lead_token" \
   --project prj-demo --file "$credentials/policy.json"
 curl -fsS "$hub/.well-known/jwks.json" -o "$credentials/keys.json"
 ```
 
-Send each developer the hub origin, project ID, their member ID, and `keys.json` through a trusted channel. Send only that member's token through a private channel. They will pin the keys you send and check policy signatures against that pin.
+Keep the draft and current public keys. The invite carries the fingerprint of the policy key set.
 
 ### Manage the team in a browser
 
@@ -164,63 +153,18 @@ Use **Room** to replay events or follow live updates, including denials. Use **A
 
 ## 6. Connect each developer and their agent
 
-On each developer machine, install and sign in to Claude Code or Codex. Start in the root of the same OpenPlexer checkout. Build the binaries and set the following values.
+Follow [Team onboarding](onboarding.md#lead-prepare-the-signed-policy) to send a private invite and publish the developer's grant after redemption. Skip the disposable hub setup. In the onboarding lead commands, set `origin="$hub"` and use the `lead_token` from step 4. After publishing, keep the latest unsigned version as `"$credentials/policy.json"` for rotation or recovery.
+
+For manual recovery, create a replacement credential for a free member ID. If that member already has a credential, remove it first and decide which policy grants to keep. Save the replacement in a fresh private file.
 
 ```sh
-make build
-export PATH="$PWD/bin:$PATH"
-hub='https://<your-hub-hostname>'
-member=mem-claude
-export OPENPLEXER_HOME="$HOME/openplexer-cloudflare-$member"
 umask 077
-mkdir -p "$OPENPLEXER_HOME"
+recovery=$(mktemp -d "$credentials/recovery.XXXXXX") &&
+  openplexer-hub add-member --hub "$hub" --token-file "$lead_token" \
+    --id mem-ana > "$recovery/member.token"
 ```
 
-On the Codex machine, use `member=mem-codex` before setting `OPENPLEXER_HOME`. If you run both agents on one machine, use separate terminals and keep the two values of `OPENPLEXER_HOME` distinct. Save the token you received as `member.token` and the trusted keys as `keys.json` in that home. Then run:
-
-```sh
-chmod 600 "$OPENPLEXER_HOME/member.token"
-openplexer configure --hub "$hub" --project prj-demo --member "$member" \
-  --keys "$OPENPLEXER_HOME/keys.json" --token-file "$OPENPLEXER_HOME/member.token"
-openplexer policy sync
-openplexer policy status
-```
-
-Expect `policy: verified`, version 1 of `prj-demo`, and your member ID with role `dev`.
-
-For this test, create a throwaway Git project. Use a different directory for each agent.
-
-```sh
-mkdir -p "$HOME/openplexer-demo-$member"
-cd "$HOME/openplexer-demo-$member"
-git init -q
-```
-
-In a second terminal for this member, start in the root of the OpenPlexer checkout. Use `mem-codex` in the export for the Codex daemon.
-
-```sh
-export PATH="$PWD/bin:$PATH"
-export OPENPLEXER_HOME="$HOME/openplexer-cloudflare-mem-claude"
-openplexer daemon
-```
-
-Leave the daemon running to refresh policy and send and receive Room events. In the project terminal, run `openplexer install` with `claude-code` or `codex`.
-
-```sh
-openplexer install claude-code --project .
-claude
-```
-
-Accept the workspace trust dialog. Type `/hooks` and check that the OpenPlexer entry appears under `PreToolUse`. Ask Claude to use the Write tool to create `src/app.ts` with a hello world function.
-
-```sh
-openplexer install codex --project .
-codex
-```
-
-Trust the project when Codex asks. Type `/hooks`, review the OpenPlexer entry, and trust it. Ask Codex to use `apply_patch` to create `README.md` with a title. The hook should deny the write. Both daemons should print a `policy.denied` Room event from the Codex member.
-
-Exit each agent and run `openplexer policy status` in its project terminal. Both should report `policy: verified`.
+Send the credential privately. Send the project and member IDs, origin, and current trusted policy keys to the developer so they can [configure and sync the recovered connection](local-policy.md#connect-to-a-team-hub).
 
 ## 7. Export and verify the audit log
 
@@ -231,10 +175,10 @@ audit=$(mktemp -d "$credentials/audit.XXXXXX")
 openplexer-hub export --hub "$hub" --token-file "$lead_token" --out "$audit"
 openplexer-verify --export "$audit/export.json" --jwks "$audit/jwks.json" \
   --checkpoint "$audit/checkpoint.jws"
-jq -e 'any(.entries[]; .action == "event.policy-denied" and .actor_member_id == "mem-codex")' "$audit/export.json"
+jq -e 'any(.entries[]; .action == "event.policy-denied" and .actor_member_id == "mem-ana")' "$audit/export.json"
 ```
 
-The verifier reports a consistent chain from genesis, with completeness through the checkpoint count. The `jq` check prints `true` once the Codex denial reaches the hub.
+The verifier reports a consistent chain from genesis, with completeness through the checkpoint count. The `jq` check prints `true` once the developer's denial reaches the hub.
 
 Export and verify daily and before upgrades or key changes. Keep each export, its checkpoint, and the trusted audit JWKS off the hub. Give reviewers the audit JWKS over a trusted channel. An audit export preserves the evidence through its checkpoint. It contains no SQLite state for restoring the team. [Audit logs](audit.md)
 
@@ -249,10 +193,12 @@ curl -fsS "$hub/.well-known/jwks.json" -o "$credentials/keys-next.json"
 curl -fsS "$hub/.well-known/audit-jwks.json" -o "$credentials/audit-keys-next.json"
 ```
 
-Send `keys-next.json` to developers and `audit-keys-next.json` to reviewers over the trusted channel. Each developer saves the new file in their OpenPlexer home and runs:
+Staging the policy key changes the fingerprint in new invite links. Revoke unused invites and reissue them with the new fingerprint. For a claimed invite or a redeemed invite still in its recovery window, send the updated fingerprint through a trusted channel so the same checkout can [resume with the original link](onboarding.md#recover-a-join-or-stale-policy).
+
+Send `keys-next.json` to developers and `audit-keys-next.json` to reviewers over the trusted channel. Each developer runs this from their checkout, with the trusted file in the current directory:
 
 ```sh
-openplexer configure --keys "$OPENPLEXER_HOME/keys-next.json"
+openplexer configure --keys keys-next.json
 ```
 
 After developers and reviewers have the new pins, activate the keys and publish a higher version for every project. For the example project, run:
@@ -268,7 +214,7 @@ openplexer-hub publish-policy --hub "$hub" --token-file "$lead_token" \
 mv "$credentials/policy-next.json" "$credentials/policy.json"
 ```
 
-Developers can run `openplexer policy sync` and `openplexer policy status` to check the new version. Verify the next export with the new trusted audit JWKS. The hub keeps prior public keys for existing signatures.
+Developers can run `openplexer policy sync` and `openplexer policy status` to check the new version. Verify the next export with the new trusted audit JWKS. The hub keeps prior public keys for existing signatures. The staged set has the same fingerprint after activation.
 
 ### Rotate the wrapping key
 
@@ -328,17 +274,19 @@ Wait for other wrapping-key operations to finish. Have the designated operator r
 
 ## 9. Revoke a member
 
-Remove the member's token at the hub. Remove their grants from the policy and publish a higher version. For example, revoke the Codex member this way.
+Remove the member's token at the hub. Delete their role assignment and any temporary grants from the policy, then publish a higher version. The block replaces the saved draft after publication succeeds.
 
 ```sh
-openplexer-hub remove-member --hub "$hub" --token-file "$lead_token" --id mem-codex
-jq 'del(.members["mem-codex"]) | .version += 1' "$credentials/policy.json" > "$credentials/policy-next.json"
-openplexer-hub publish-policy --hub "$hub" --token-file "$lead_token" \
-  --project prj-demo --file "$credentials/policy-next.json"
-mv "$credentials/policy-next.json" "$credentials/policy.json"
+openplexer-hub remove-member --hub "$hub" --token-file "$lead_token" --id mem-ana &&
+  jq 'del(.members["mem-ana"])
+      | del(.temporary_grants[]? | select(.member_id == "mem-ana"))
+      | .version += 1' "$credentials/policy.json" > "$credentials/policy-next.json" &&
+  openplexer-hub publish-policy --hub "$hub" --token-file "$lead_token" \
+    --project prj-demo --file "$credentials/policy-next.json" &&
+  mv "$credentials/policy-next.json" "$credentials/policy.json"
 ```
 
-Remove any temporary grants for that member too if your policy has them. The old token can no longer make authenticated requests. The developer's local gate can still enforce its cached policy. The hub refuses to remove the last lead.
+The old token can no longer make authenticated requests. The developer can still use cached grants up to the hub policy age limit. The hub refuses to remove the last lead.
 
 ## 10. Redeploy
 
@@ -350,7 +298,7 @@ curl -fsS "$hub/healthz"
 npx wrangler secret list
 ```
 
-Check that `WRAP_KEY_V1` is listed. Repeat the export and verification in step 7 to check that the same audit history is still available and the hub can sign a checkpoint. The denial from step 6 should still be present.
+Check that the wrapping binding your signing keys use is listed. After the rotation in step 8, check for `WRAP_KEY_V2`. Repeat the export and verification in step 7 to check that the same audit history is still available and the hub can sign a checkpoint. The denial from step 6 should still be present.
 
 ## Cost and alerts
 
@@ -367,11 +315,11 @@ To run the API and edge checks instead of initializing the team by hand, stop af
 
 On a team you already initialized, pass its lead token file and omit `--bootstrap-token-file`. Run with the same Wrangler configuration and account you deployed. The script creates test members and projects and redeploys the Worker. Its disconnect check uses Wrangler tail. It reports one result per check and exits nonzero if a check fails. Omit `--budget` to skip both stream budget checks.
 
-To run both agents by hand after the script initializes the team, set `lead_token="$credentials/remote-lead.token"`. Start with the second command block in step 4. After the second lead test, remove the bootstrap secret as shown in step 4.
+To enroll a developer by hand after the script initializes the team, set `lead_token="$credentials/remote-lead.token"`. Start by creating the second lead and project in step 4. After the second lead test, remove the bootstrap secret as shown in step 4.
 
 ## Delete a test deployment
 
-Stop both daemons and exit the agents. Save any audit evidence you want to keep. In the operator shell, confirm that `wrangler.toml` names your disposable Worker and run:
+Stop any local daemons and exit the agents. Save any audit evidence you want to keep. In the operator shell, confirm that `wrangler.toml` names your disposable Worker and run:
 
 ```sh
 npx wrangler delete

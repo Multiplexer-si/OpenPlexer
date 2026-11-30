@@ -24,6 +24,8 @@ A denial reaches Codex as the `deny` verdict of `PreToolUse` with the reason. A 
 
 ## Set up
 
+For a team project, [join and trust the project hook](onboarding.md#developer-install-and-trust-the-hook). Use the [source build](onboarding.md#build-the-binaries) for setup below, including the startup entry.
+
 1. Install the `openplexer` binary, configure the gate, and load a signed policy, as [Local policy gate](local-policy.md) describes. Until a verified policy is in force, the hook blocks every shell command and every write in a project.
 2. Add the hook to your user hook file.
 
@@ -64,35 +66,35 @@ Codex also reads hooks written inline in `config.toml`. If the same layer has bo
 
 ## Portable project hooks
 
-Portable hooks need a build newer than `v0.1.0-rc.1`, so build from `main` with `make build` until the next release.
+Join registers the checkout for you. To install or register manually, select the home you configured for this project. The example assumes that home is at `$HOME/openplexer-project`.
 
 Put `openplexer` on the agent's `PATH`. From the checkout, select your configured home and install the portable hook.
 
 ```sh
-openplexer --home <dir> install codex --project . --portable
+openplexer --home "$HOME/openplexer-project" install codex --project . --portable
 ```
 
 Commit `.codex/hooks.json`. It runs `openplexer hook codex pre-tool --project-home`. Each teammate with a configured home registers their own checkout.
 
 ```sh
-openplexer configure --home <dir> --project-root .
+openplexer configure --home "$HOME/openplexer-project" --project-root .
 ```
 
-The hook reads `~/.openplexer/projects.json`. It uses the deepest registered root for each write and the resolved working directory for command checks. Any denial blocks the call. A rename or unlink checks the link entry. A write through a link checks its referent. The hook protects the registry, all registered homes, and agent settings. A covered call with no registration gets a message with the registration command. The agent can start without `OPENPLEXER_HOME`.
+The hook reads `~/.openplexer/projects.json`. It uses the deepest registered root for each write and the resolved working directory for command checks. Any denial blocks the call. A rename or unlink checks the link entry. A write through a link checks its referent. The hook protects the registry, all registered homes, and agent settings. A covered call with no registration gets a message with the registration command. Portable hooks use the registry even if `OPENPLEXER_HOME` is set. Ordinary CLI commands take `--home` first, then `OPENPLEXER_HOME`, then a matching registered checkout, then the default home. [Home lookup](local-policy.md#the-home-directory)
 
 Trust the hook in `/hooks` after you install it. Codex can let a call run if it cannot start the hook.
 
 ## Hub policy age
 
-Policy age and the startup check need a build newer than `v0.1.0-rc.1`. Re-run `openplexer install codex` with the same scope to add the startup entry. Reinstalling at project scope keeps an existing portable hook portable. Pass `--portable=false` to switch it to a hook that names the local binary.
+Re-run `openplexer install codex` with the same scope to add the startup entry. Reinstalling at project scope keeps an existing portable hook portable. Pass `--portable=false` to switch it to a hook that names the local binary.
 
-The startup handler accepts a `SessionStart` event and uses its working directory to select a portable home. It returns a warning if the policy stays stale after sync. The tests send synthetic events to the handler. Delivery and warning display in Codex still need a real-agent check. Run `openplexer policy check-session` to check directly. [Startup test](../apps/openplexer/freshness_test.go)
+The startup handler accepts a `SessionStart` event and uses its working directory to select a portable home. It returns a warning if the policy stays stale after sync. The tests send synthetic events to the handler. Delivery and warning display in Codex still need a real-agent check. Run `openplexer policy check-session` from the checkout to check directly. [Startup test](../apps/openplexer/freshness_test.go)
 
 The default maximum age is five minutes from the last authenticated policy fetch. The hook uses this machine's wall clock. A confirmation in the future or a missing confirmation counts as stale. An older cache needs a new sync after you upgrade.
 
 When a covered action needs stale or rejected hub policy, the hook tries to sync from the hub. All refreshes in the call share two seconds. If the policy stays stale or rejected, the hook blocks the action. This includes a shell tool call even when the cached role has no command grants. Tools outside the adapter's coverage keep their existing behavior.
 
-Run `openplexer policy status` to see the last hub confirmation, the age limit, and the daemon heartbeat. Run `openplexer policy sync` for the affected home to recover. For a different home, run `openplexer --home <dir> policy sync`. [Configure the age limit](local-policy.md#offline-and-stale)
+Run `openplexer policy status` to see the last hub confirmation, the age limit, and the daemon heartbeat. Run `openplexer policy sync` for the affected home to recover. For a different home, run `openplexer --home <dir> policy sync`. A local-only home keeps using a verified file bundle after its advisory age passes. It makes no hub refresh requests. [Configure the age limit](local-policy.md#offline-and-stale)
 
 ## Remove
 

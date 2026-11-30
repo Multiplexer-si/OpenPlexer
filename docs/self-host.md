@@ -1,6 +1,6 @@
 # Self-host the OpenPlexer hub
 
-Set up one project for three people, verify its first signed policy, and keep the hub running for your team. Any hosted free-tier limits apply to the hosted service. Apache-2.0 places no team-size restriction on self-hosting. [License](../LICENSE)
+Set up one project for your team, verify its first signed policy, and keep the hub running for your team. Any hosted free-tier limits apply to the hosted service. Apache-2.0 places no team-size restriction on self-hosting. [License](../LICENSE)
 
 ## Choose a hub
 
@@ -10,39 +10,23 @@ Use the Go hub below if you want to run the server and keep its data and backups
 
 Use a Linux or macOS host with a local filesystem that supports file locks and atomic renames. Install jq and curl 7.55.0 or later. The service installation steps require `sudo`. For remote access, you also need a DNS name and an HTTPS reverse proxy on the hub host.
 
-Install the release binaries and keep them on your `PATH` for this guide. Then download the example policy and service files from the same tag. [Install OpenPlexer](install.md)
-
-```sh
-umask 077
-hub_root="$HOME/openplexer-hub"
-mkdir -p "$hub_root"
-hub=$(command -v openplexer-hub)
-tag=$("$hub" --version)
-source_url="https://raw.githubusercontent.com/Multiplexer-si/OpenPlexer/refs/tags/$tag"
-curl -fsSL "$source_url/spec/policy/v1/examples/bundle/minimal.json" -o "$hub_root/minimal.json"
-curl -fsSL "$source_url/deploy/openplexer-hub.service" -o "$hub_root/openplexer-hub.service"
-curl -fsSL "$source_url/deploy/com.openplexer.hub.plist" -o "$hub_root/com.openplexer.hub.plist"
-```
-
-To use a source checkout, start with [Build from source](#build-from-source).
+Start with [Build from source](#build-from-source). The onboarding commands need the source build from that section.
 
 ## Initialize the data directory and publish a policy
 
-Start with a new data directory. `init` creates `state.json` and generates the signing key. The setup saves member tokens in a fresh private directory.
+Start with a new data directory. `init` creates `state.json` and generates the signing key. Create one lead for recovery and remote policy administration. The setup saves the lead token in a fresh private directory.
 
 ```sh
 data_dir="$hub_root/data"
-project=prj-shop
-repo=api
+project=prj-demo
+repo=example-team/hello
 
 mkdir -m 700 "$data_dir" &&
 "$hub" init -data-dir "$data_dir" &&
 tokens=$(umask 077 && mktemp -d "$hub_root/tokens.XXXXXX") &&
 (
   umask 077 &&
-  "$hub" add-member -data-dir "$data_dir" -id mem-lee -role lead > "$tokens/mem-lee.token" &&
-  "$hub" add-member -data-dir "$data_dir" -id mem-ana > "$tokens/mem-ana.token" &&
-  "$hub" add-member -data-dir "$data_dir" -id mem-sam > "$tokens/mem-sam.token"
+  "$hub" add-member -data-dir "$data_dir" -id mem-lee -role lead > "$tokens/mem-lee.token"
 ) &&
 "$hub" add-project -data-dir "$data_dir" -id "$project" -repo "$repo" &&
 jq --arg project "$project" --arg repo "$repo" \
@@ -51,7 +35,7 @@ jq --arg project "$project" --arg repo "$repo" \
 "$hub" publish-policy -data-dir "$data_dir" -project "$project" -file "$hub_root/bundle.json"
 ```
 
-Each `add-member` prints its bearer token once. Give each member their own token through a private channel. The `lead` role allows Lee to publish a policy over HTTP. The example bundle has no member grants. To use it for team policy enforcement, define roles and grants for your member IDs and raise `version` before publishing the edit. [Policy format](../spec/policy/README.md)
+The file holds the token that `add-member` prints once. Keep it private. This initial policy has no member grants. After a developer joins, publish a higher version with their grants. [Policy format](../spec/policy/README.md)
 
 ## Verify the hub on loopback
 
@@ -64,21 +48,22 @@ hub_url="http://$listen"
 hub_pid=$!
 ```
 
-Fetch the public key set and the signed bundle for each member. The local CLI should report `policy: verified` for each bundle. `OPENPLEXER_HOME` puts each check in an isolated directory.
+Fetch the public key set and a signed bundle using the lead token. The local CLI should report `policy: verified`. `OPENPLEXER_HOME` puts the check in an isolated directory.
 
 ```sh
 curl --noproxy 127.0.0.1 --fail --silent --show-error --max-time 2 \
 	--retry 5 --retry-connrefused --retry-delay 1 \
 	"$hub_url/.well-known/jwks.json" -o "$hub_root/keys.json"
-for member in mem-lee mem-ana mem-sam; do
-	printf 'Authorization: Bearer %s\n' "$(cat "$tokens/$member.token")" |
-		curl --noproxy 127.0.0.1 --fail --silent --show-error --max-time 2 --header @- \
-			"$hub_url/api/v1/projects/$project/policy.bundle" -o "$hub_root/$member.bundle.json"
-	OPENPLEXER_HOME="$hub_root/check-$member" openplexer \
-		configure --keys "$hub_root/keys.json" --member "$member"
-	OPENPLEXER_HOME="$hub_root/check-$member" openplexer \
-		policy load "$hub_root/$member.bundle.json"
-done
+{
+  printf 'Authorization: Bearer '
+  cat "$tokens/mem-lee.token"
+} |
+  curl --noproxy 127.0.0.1 --fail --silent --show-error --max-time 2 --header @- \
+    "$hub_url/api/v1/projects/$project/policy.bundle" -o "$hub_root/lead.bundle.json"
+OPENPLEXER_HOME="$hub_root/check-lead" openplexer \
+  configure --keys "$hub_root/keys.json" --member mem-lee
+OPENPLEXER_HOME="$hub_root/check-lead" openplexer \
+  policy load "$hub_root/lead.bundle.json"
 ```
 
 If curl cannot connect, check `hub.log` in `hub_root`. Stop the test hub before starting the service.
@@ -88,7 +73,7 @@ kill "$hub_pid"
 wait "$hub_pid" 2>/dev/null || :
 ```
 
-From the checkout, `deploy/smoke.sh` runs these steps in a temporary directory and exits `0` when all three bundles verify. If the OS denies the loopback bind, the script explains the failure and exits `77`.
+From the checkout, `deploy/smoke.sh` checks manual enrollment and policy verification for three members in a temporary directory. If the OS denies the loopback bind, the script explains the failure and exits `77`.
 
 ## Install the service
 
@@ -144,29 +129,40 @@ hub.example.com {
 }
 ```
 
-Load the Caddyfile into Caddy's service. Check `https://hub.example.com/.well-known/jwks.json` from a teammate's machine to confirm the certificate and proxy work. Give each teammate the HTTPS URL, project ID, their member ID and token, and the trusted policy key set from `$hub_root/keys.json`. [Run Caddy as a service](https://caddyserver.com/docs/running)
+Load the Caddyfile into Caddy's service. Check `https://hub.example.com/.well-known/jwks.json` from a teammate's machine to confirm the certificate and proxy work. [Run Caddy as a service](https://caddyserver.com/docs/running)
 
-To load the policy by hand, install OpenPlexer and save your token as `member.token` in a private directory. Run these commands from that directory with your team's URL, project ID, and your member ID. [Install OpenPlexer](install.md)
+## Enroll teammates
+
+Use [Team onboarding](onboarding.md#lead-prepare-the-signed-policy) once the HTTPS origin is reachable and the first signed policy is ready. Skip the disposable hub setup. Use your HTTPS origin and the live data directory, `/var/lib/openplexer`. On Linux, define the guide's lead helper to run commands as the service account.
 
 ```sh
-hub_url=https://hub.example.com
-project=prj-shop
-member=mem-ana
-curl --fail --silent --show-error "$hub_url/.well-known/jwks.json" -o keys.json
-printf 'Authorization: Bearer %s\n' "$(cat member.token)" |
-	curl --fail --silent --show-error --header @- \
-		"$hub_url/api/v1/projects/$project/policy.bundle" -o signed-bundle.json
-openplexer configure --keys keys.json --member "$member"
-openplexer policy load signed-bundle.json
+hub_admin() {
+  if [ "$1" = publish-policy ]; then
+    sudo -u openplexer /bin/sh -c '
+      cat | /usr/local/bin/openplexer-hub "$@" --data-dir /var/lib/openplexer
+    ' sh "$@"
+  else
+    sudo -u openplexer /usr/local/bin/openplexer-hub "$@" --data-dir /var/lib/openplexer
+  fi
+}
 ```
 
-Repeat the manual load when the policy changes. For automatic policy refresh and live Room delivery, configure the connection with `openplexer configure --hub`. Then run `openplexer policy sync` and `openplexer daemon`. [Connect to a team hub](local-policy.md#connect-to-a-team-hub)
+For grant publication, the lead's shell opens the private draft. The helper passes it through a pipe created by the service account.
 
-## Connect each developer's agent
+On macOS, define the guide's Go helper with the live data directory and run it as the hub owner. The developer follows the same join, hook trust, and login service steps as a Worker member.
 
-1. Configure the team hub connection and sync the first policy. [Connect to a team hub](local-policy.md#connect-to-a-team-hub)
-2. Install and trust the hook for your agent. Start the agent with the same `OPENPLEXER_HOME` you used to sync the policy. [Claude Code setup](hooks-claude-code.md#set-up) or [Codex setup](hooks-codex.md#set-up)
-3. Run `openplexer daemon` in another terminal with the same `OPENPLEXER_HOME`. Keep it running to refresh policy and receive Room events. [Room daemon and posts](local-policy.md#connect-to-a-team-hub)
+For manual recovery, create a replacement credential for a free member ID. If that member already has a credential, remove it first and decide which policy grants to keep. Save the replacement in a fresh private file.
+
+```sh
+umask 077
+recovery=$(mktemp -d "$hub_root/recovery.XXXXXX") &&
+  sudo -u openplexer /usr/local/bin/openplexer-hub add-member \
+    --data-dir /var/lib/openplexer --id mem-ana > "$recovery/member.token"
+```
+
+On macOS, run the command as the hub owner without `sudo -u openplexer`. Send the token privately and send the project ID, member ID, HTTPS origin, and trusted public keys. The developer can [configure the recovered connection](local-policy.md#connect-to-a-team-hub). They can also [load a signed file](local-policy.md#load-a-signed-file) for local-only recovery.
+
+The Go hub has no signing key rotation command at this commit. If an operator replaces its policy key set, give existing developers the updated public keys through a trusted channel. They run `openplexer configure --keys` with that file and sync again. Create new invites with the new fingerprint and [recover outstanding links](onboarding.md#recover-a-join-or-stale-policy).
 
 On the hub host, export the team's audit log so a reviewer can verify it offline. [Export and verify an audit log](audit.md)
 
@@ -184,7 +180,7 @@ backup="$backup_dir/openplexer-$(date +%Y%m%d-%H%M%S).tar" &&
 
 Store the archive securely off the hub host. It contains the signing private key, token hashes, the current signed policies, Room history, and active claims. To restore on the same host, stop the service, move the existing data directory aside, and extract with `sudo tar -C /var/lib -xpf "$backup"`. Check that `/var/lib/openplexer` is private and owned by the service account before restarting. Restoring an older backup also rolls back policy versions, membership, and Room sequence numbers.
 
-For an upgrade, install the intended version from its release archive and run `hub=$(command -v openplexer-hub)`. Stop and back up the service, then replace the installed binary with `sudo install -m 0755 "$hub" /usr/local/bin/openplexer-hub`. Reuse the data directory so the signing key survives the upgrade. To resume service after a backup, restore, or upgrade, run `sudo systemctl start openplexer-hub` on Linux or `sudo launchctl bootstrap system /Library/LaunchDaemons/com.openplexer.hub.plist` on macOS. Fetch the keys and bundle again to check the running hub. [Install OpenPlexer](install.md)
+For an upgrade, build the intended source commit and set `hub` to the path of the new binary. Stop and back up the service, then replace the installed binary with `sudo install -m 0755 "$hub" /usr/local/bin/openplexer-hub`. Reuse the data directory so the signing keys survive the upgrade. To resume service after a backup, restore, or upgrade, run `sudo systemctl start openplexer-hub` on Linux or `sudo launchctl bootstrap system /Library/LaunchDaemons/com.openplexer.hub.plist` on macOS. Fetch the keys and bundle again to check the running hub.
 
 ## Operate within the hub's limits
 
@@ -192,19 +188,13 @@ Run one hub process on one host per data directory. All active members can acces
 
 ## Build from source
 
-Install Git and Go 1.27 or later. Clone the repository and record the commit so you can rebuild the same version.
+[Build the binaries](onboarding.md#build-the-binaries). The commands leave you in the source checkout. Copy the example policy and service files.
 
 ```sh
-git clone https://github.com/Multiplexer-si/OpenPlexer.git
-cd OpenPlexer
-git rev-parse HEAD
-
 umask 077
 hub_root="$HOME/openplexer-hub"
-mkdir -p "$hub_root/bin"
-go build -o "$hub_root/bin/" ./apps/...
-export PATH="$hub_root/bin:$PATH"
-hub="$hub_root/bin/openplexer-hub"
+mkdir -p "$hub_root"
+hub="$HOME/openplexer-source/bin/openplexer-hub"
 cp spec/policy/v1/examples/bundle/minimal.json deploy/openplexer-hub.service deploy/com.openplexer.hub.plist "$hub_root/"
 ```
 
