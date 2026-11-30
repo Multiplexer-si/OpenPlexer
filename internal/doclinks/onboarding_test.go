@@ -57,6 +57,7 @@ func TestOnboardingJoinAndServiceGuidance(t *testing.T) {
 	}{
 		{"git-suffix", "Developer: finish joining", "including any `.git` suffix", "remote paths must match including the Git suffix"},
 		{"ssh-account", "Developer: finish joining", "same SSH account", "SSH remotes must use the same account"},
+		{"resolved-ssh-path", "Developer: finish joining", "match the resolved repository path", "the join guide must tell readers to match the resolved SSH repository path"},
 		{"home-alias", "Developer: finish joining", "same destination on that filesystem", "a pending join can resume through an equivalent home path"},
 		{"legacy-service", "Developer: run the login service", "service manager confirms it owns the daemon process", "a legacy reinstall needs service manager ownership"},
 	} {
@@ -67,6 +68,18 @@ func TestOnboardingJoinAndServiceGuidance(t *testing.T) {
 				t.Error(check.requirement)
 			}
 		})
+	}
+}
+
+func TestOnboardingCloudflareRedeployGuidance(t *testing.T) {
+	guide, err := os.ReadFile(filepath.Join(moduleRoot, "docs", "cloudflare.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(guide), "\n## 10. Redeploy\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	if !found || !strings.Contains(section, "wrapping binding your signing keys use") || !strings.Contains(section, "`WRAP_KEY_V2`") {
+		t.Error("the redeploy check must name the wrapping binding in use and specify WRAP_KEY_V2 after rotation")
 	}
 }
 
