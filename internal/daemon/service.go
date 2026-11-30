@@ -142,9 +142,9 @@ func (s *Service) Install(binary string) error {
 	const foreground = "stop the foreground openplexer daemon before installing the service for this home"
 	if activity.Mode == daemonForeground {
 		// A manager can restart the upgraded binary from the old definition.
-		// The status query is scoped to this home's service name.
+		// Confirm that it owns the process before treating the record as managed.
 		unmarked := len(installed) > 0 && !bytes.Contains(installed, []byte("\n"+s.definitionMarker()+"\n"))
-		if !unmarked || current.State != "running" || current.PID != activity.PID {
+		if !unmarked || current.State != "running" || current.PID != activity.PID || !s.managerOwnsPID(ctx, activity.PID) {
 			return errors.New(foreground)
 		}
 	}
@@ -186,7 +186,19 @@ func (s *Service) Install(binary string) error {
 	return s.waitForStart()
 }
 
+var errActivityChanged = errors.New("daemon activity changed while querying the service manager; retry the operation")
+
 func (s *Service) startupStatus(ctx context.Context) (ServiceStatus, DaemonActivity, error) {
+	for range 3 {
+		status, activity, err := s.sampleStartupStatus(ctx)
+		if err != errActivityChanged || ctx.Err() != nil {
+			return status, activity, err
+		}
+	}
+	return ServiceStatus{}, DaemonActivity{}, errActivityChanged
+}
+
+func (s *Service) sampleStartupStatus(ctx context.Context) (ServiceStatus, DaemonActivity, error) {
 	// Open the activity file before asking the manager. If its lock is still
 	// held afterwards, the same daemon owned the Room during the snapshot.
 	activity, file, err := openDaemonActivity(s.Home)
@@ -208,7 +220,38 @@ func (s *Service) startupStatus(ctx context.Context) (ServiceStatus, DaemonActiv
 			return ServiceStatus{}, DaemonActivity{}, err
 		}
 	}
+	// A heartbeat moves the lease to a new file before releasing the old one.
+	// Check the published file after the lease so a move cannot look like an exit.
+	_, latest, err := openDaemonActivity(s.Home)
+	if err != nil {
+		return ServiceStatus{}, DaemonActivity{}, err
+	}
+	if latest != nil {
+		defer latest.Close()
+	}
+	same, err := sameActivityFile(file, latest)
+	if err != nil {
+		return ServiceStatus{}, DaemonActivity{}, err
+	}
+	if !same {
+		return ServiceStatus{}, DaemonActivity{}, errActivityChanged
+	}
 	return status, activity, nil
+}
+
+func sameActivityFile(before, after *os.File) (bool, error) {
+	if before == nil || after == nil {
+		return before == after, nil
+	}
+	a, err := before.Stat()
+	if err != nil {
+		return false, err
+	}
+	b, err := after.Stat()
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(a, b), nil
 }
 
 func (s *Service) waitForStart() error {
@@ -218,11 +261,11 @@ func (s *Service) waitForStart() error {
 	defer poll.Stop()
 	failure := "the managed daemon did not finish startup"
 	for ctx.Err() == nil {
-		status, activity, err := s.startupStatus(ctx)
+		status, activity, err := s.sampleStartupStatus(ctx)
 		if ctx.Err() != nil {
 			break
 		}
-		if err != nil {
+		if err != nil && err != errActivityChanged {
 			return s.startError(err)
 		}
 		if status.Failure != "" {

@@ -36,6 +36,10 @@ type Registry struct {
 // Directory resolves a directory and verifies that the original spelling and
 // the resolved spelling identify the same directory.
 func Directory(path string) (string, fs.FileInfo, error) {
+	return stablePath(path, false)
+}
+
+func stablePath(path string, allowRegularFile bool) (string, fs.FileInfo, error) {
 	if path == "" {
 		return "", nil, errors.New("a directory path is required")
 	}
@@ -58,7 +62,7 @@ func Directory(path string) (string, fs.FileInfo, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if !after.IsDir() || !os.SameFile(before, after) {
+	if !(after.IsDir() || allowRegularFile && after.Mode().IsRegular()) || !os.SameFile(before, after) {
 		return "", nil, fmt.Errorf("%s does not identify a stable directory", path)
 	}
 	return resolved, after, nil

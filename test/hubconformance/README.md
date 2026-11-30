@@ -38,6 +38,8 @@ If the fixture uses other project IDs, pass `-project` and `-second-project` aft
 When testing against `wrangler dev`, pass `-hub-url` and `-wrangler-dev` after `-args`. The suite rejects `-wrangler-dev` without `-hub-url` before it starts a hub.
 The race checks the audit chain and its earlier checkpoint on both the Go hub and Wrangler. The Worker's `scripts/conformance.sh` then runs `openplexer-verify` on an export that includes Room denials and claim records.
 
+The signing continuity case checks a fresh policy and checkpoint against pinned signing keys on both hubs. Wrangler passes `-signing-pins` with the public keys captured before wrapping key rotation and removal of the old secret.
+
 For a deployed Cloudflare Worker, add `-cloudflare-edge` after `-args` with `-hub-url`. The Worker's `scripts/remote-check.sh` sets the flag. Use one of `-cloudflare-edge` or `-wrangler-dev` per run.
 
 ## Checks by target
@@ -89,6 +91,6 @@ Run `go test -count=1 ./test/hubconformance -run '^TestHub$/^join$'` for the CLI
 ## Coverage limits
 
 - Invite administration and the roster changes used to test enrollment are in the shared suite. The suite omits other admin routes, key rotation, and storage fault injection.
-- The HTTP invite expiry case waits up to one minute for the hub deadline. Each hub checks the exact boundary with a controlled clock in its own tests.
+- The HTTP invite expiry case waits until one second past the hub's `expires_at` and retries briefly if approval is still pending. Each hub checks the exact boundary with a controlled clock in its own tests.
 - Expiry uses a one-second lease. The expiry cases skip if an external hub rejects that TTL.
 - Every wrong-method check requires 405 and the expected `Allow` methods. The response must have a JSON error envelope and `Cache-Control: no-store`, or exactly the Go router's `Method Not Allowed\n` body with `Content-Type: text/plain; charset=utf-8` and no `Cache-Control` header.

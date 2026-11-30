@@ -47,6 +47,29 @@ func TestOnboardingEntryPoints(t *testing.T) {
 	}
 }
 
+func TestOnboardingJoinAndServiceGuidance(t *testing.T) {
+	guide, err := os.ReadFile(filepath.Join(moduleRoot, "docs", "onboarding.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		name, heading, phrase, requirement string
+	}{
+		{"git-suffix", "Developer: finish joining", "including any `.git` suffix", "remote paths must match including the Git suffix"},
+		{"ssh-account", "Developer: finish joining", "same SSH account", "SSH remotes must use the same account"},
+		{"home-alias", "Developer: finish joining", "same destination on that filesystem", "a pending join can resume through an equivalent home path"},
+		{"legacy-service", "Developer: run the login service", "service manager confirms it owns the daemon process", "a legacy reinstall needs service manager ownership"},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			_, section, found := strings.Cut(string(guide), "\n## "+check.heading+"\n")
+			section, _, _ = strings.Cut(section, "\n## ")
+			if !found || !strings.Contains(section, check.phrase) {
+				t.Error(check.requirement)
+			}
+		})
+	}
+}
+
 func shExample(t *testing.T, page, heading string) string {
 	t.Helper()
 	doc, err := os.ReadFile(filepath.Join(moduleRoot, "docs", page))

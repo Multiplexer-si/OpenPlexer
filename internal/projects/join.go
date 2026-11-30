@@ -141,7 +141,7 @@ func (j JoinLock) HomePath(home string) (string, error) {
 }
 
 func plannedPath(path string) (string, error) {
-	plan, err := planPath(path)
+	plan, err := planPath(path, false)
 	return plan.path, err
 }
 
@@ -150,7 +150,7 @@ type pathPlan struct {
 	info           fs.FileInfo
 }
 
-func planPath(path string) (pathPlan, error) {
+func planPath(path string, allowRegularFile bool) (pathPlan, error) {
 	if !filepath.IsAbs(path) {
 		cwd, err := os.Getwd()
 		if err != nil {
@@ -158,7 +158,7 @@ func planPath(path string) (pathPlan, error) {
 		}
 		path = cwd + string(filepath.Separator) + path
 	}
-	if canonical, info, err := Directory(path); err == nil || !errors.Is(err, fs.ErrNotExist) {
+	if canonical, info, err := stablePath(path, allowRegularFile); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		return pathPlan{canonical, canonical, info}, err
 	}
 	path = strings.TrimRightFunc(path, func(r rune) bool { return r < 256 && os.IsPathSeparator(uint8(r)) })
@@ -170,7 +170,7 @@ func planPath(path string) (pathPlan, error) {
 	if name == "." || name == ".." {
 		return pathPlan{}, errors.New("the home path cannot be resolved")
 	}
-	plan, err := planPath(parent)
+	plan, err := planPath(parent, false)
 	if err != nil {
 		return pathPlan{}, err
 	}
@@ -315,7 +315,7 @@ func (j JoinLock) check(dir string, r Registry, home string) error {
 			continue
 		}
 		for _, path := range []string{home, stage} {
-			conflict, err := overlapsJoinHome(c.Home, path)
+			conflict, err := overlapsJoinHome(c.Home, path, true)
 			if err != nil {
 				return err
 			}
@@ -361,7 +361,7 @@ func checkJoinReservations(dir, root string, rootInfo fs.FileInfo, home string, 
 		if joining && p.Root == root && p.Home == home {
 			continue
 		}
-		conflict, err := overlapsJoinHome(p.Home, home)
+		conflict, err := overlapsJoinHome(p.Home, home, false)
 		if err != nil {
 			return err
 		}
@@ -382,19 +382,32 @@ func overlaps(a, b string) bool {
 	return within(a, b) || within(b, a)
 }
 
-func overlapsJoinHome(a, b string) (bool, error) {
-	if overlaps(a, b) {
+func overlapsJoinHome(a, b string, registered bool) (bool, error) {
+	return compareJoinHomes(a, b, registered, true)
+}
+
+// SameJoinHome compares planned destinations using their filesystem's name rules.
+func SameJoinHome(a, b string) (bool, error) {
+	return compareJoinHomes(a, b, false, false)
+}
+
+func compareJoinHomes(a, b string, registered, overlap bool) (bool, error) {
+	if a == b || overlap && overlaps(a, b) {
 		return true, nil
 	}
-	left, err := planPath(a)
+	// A regular file replacing a registered home still guards its resolved path.
+	left, err := planPath(a, registered)
+	if err != nil {
+		if registered {
+			return true, nil
+		}
+		return false, err
+	}
+	right, err := planPath(b, false)
 	if err != nil {
 		return false, err
 	}
-	right, err := planPath(b)
-	if err != nil {
-		return false, err
-	}
-	if overlaps(left.path, right.path) {
+	if left.path == right.path || overlap && overlaps(left.path, right.path) {
 		return true, nil
 	}
 	if !os.SameFile(left.info, right.info) {
@@ -404,35 +417,44 @@ func overlapsJoinHome(a, b string) (bool, error) {
 	leftTail, _ := filepath.Rel(left.ancestor, left.path)
 	rightTail, _ := filepath.Rel(right.ancestor, right.path)
 	if overlaps(leftTail, rightTail) {
-		return true, nil
+		return overlap || leftTail == rightTail, nil
 	}
 	leftNames := strings.Split(leftTail, string(filepath.Separator))
 	rightNames := strings.Split(rightTail, string(filepath.Separator))
-	for i := range min(len(leftNames), len(rightNames)) {
-		if !strings.EqualFold(leftNames[i], rightNames[i]) {
-			return false, nil
-		}
+	if !overlap && len(leftNames) != len(rightNames) {
+		return false, nil
 	}
-	return joinDirectoryIgnoresCase(left.ancestor)
+	return overlapsMissingNames(left.ancestor, leftNames, rightNames)
 }
 
-func joinDirectoryIgnoresCase(dir string) (_ bool, err error) {
-	// Probe only a potential case collision. The directory may be empty or
-	// on a different volume than the registry.
-	probe, err := os.MkdirTemp(dir, ".openplexer-case-")
+func overlapsMissingNames(dir string, left, right []string) (_ bool, err error) {
+	// Let the destination filesystem compare the names without creating
+	// any component of the planned paths themselves.
+	probe, err := os.MkdirTemp(dir, ".openplexer-name-")
 	if err != nil {
 		return false, err
 	}
 	defer func() { err = errors.Join(err, os.Remove(probe)) }()
-	info, err := os.Lstat(probe)
-	if err != nil {
-		return false, err
+	for i := range min(len(left), len(right)) {
+		if left[i] == right[i] {
+			continue
+		}
+		name := filepath.Join(probe, left[i])
+		if err := os.Mkdir(name, 0o700); err != nil {
+			return false, err
+		}
+		_, lookupErr := os.Lstat(filepath.Join(probe, right[i]))
+		if err := os.Remove(name); err != nil {
+			return false, err
+		}
+		if errors.Is(lookupErr, fs.ErrNotExist) {
+			return false, nil
+		}
+		if lookupErr != nil {
+			return false, lookupErr
+		}
 	}
-	alias, err := os.Lstat(filepath.Join(dir, strings.ToUpper(filepath.Base(probe))))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	return err == nil && os.SameFile(info, alias), err
+	return true, nil
 }
 
 // Reserve control names across case variants, even before an entry exists.

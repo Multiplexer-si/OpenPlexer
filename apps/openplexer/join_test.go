@@ -253,6 +253,12 @@ func TestJoinRepositoryMatch(t *testing.T) {
 		{"ssh://user@host/team/demo.git", "user@host:/team/demo.git", true},
 		{"ssh://user@host/%74eam/demo.git", "user@host:/team/demo.git", true},
 		{"ssh://user@host/~user/team/demo.git", "user@host:~user/team/demo.git", true},
+		{"ssh://alice@host/%7E/demo.git", "bob@host:~/demo.git", false},
+		{"ssh://alice@host/%7E/demo.git", "alice@host:~/demo.git", true},
+		{"ssh://alice@host/%7E/demo.git", "alice@host:~alice/demo.git", true},
+		{"ssh://alice@host/~/demo.git", "alice@host:~bob/demo.git", false},
+		{"ssh://alice@host/~/demo.git", "host:~/demo.git", false},
+		{"ssh://alice@host/demo.git", "bob@host:/demo.git", false},
 		{"ssh://user@host/team/demo", "user@host:/team/demo.git", false},
 		{"https://host/team/demo", "git@host:team/demo.git", false},
 		{"ssh://host:2222/team/demo", "git@host:team/demo.git", false},
@@ -262,6 +268,9 @@ func TestJoinRepositoryMatch(t *testing.T) {
 		{"https://host/team/demo.git", "https://HOST:443/team/demo.git", true},
 		{"https://host:8443/team/demo.git", "https://host:8443/team/demo.git", true},
 		{"https://host/team/demo", "https://host/team/demo.git", false},
+		{"https://host/team/demo.git", "https://host/team/demo", false},
+		{"https://host/team/demo", "https://host/team/demo.git.git", false},
+		{"https://host/team.git/demo", "https://host/team/demo.git", false},
 		{"https://host/team/demo", "https://host/team/Demo", false},
 		{"https://other/team/demo", "git@host:team/demo.git", false},
 		{"team/demo", "git@host:team/another.git", false},
@@ -281,6 +290,29 @@ func TestJoinSkipsPortableHooksForDifferentOriginPort(t *testing.T) {
 func TestJoinSkipsPortableHooksForDifferentSSHPaths(t *testing.T) {
 	c, _, root, code := joinCLIWithRepo(t, "ssh://user@host/team/demo.git", "user@host:team/demo.git")
 	checkJoinSkipsPortableHooks(t, c, root, code)
+}
+
+func TestJoinSkipsPortableHooksForDifferentSSHAccounts(t *testing.T) {
+	c, _, root, code := joinCLIWithRepo(t, "ssh://alice@host/%7E/demo.git", "bob@host:~/demo.git")
+	checkJoinSkipsPortableHooks(t, c, root, code)
+}
+
+func TestJoinSkipsPortableHooksForDifferentGitSuffix(t *testing.T) {
+	c, _, root, code := joinCLIWithRepo(t, "ssh://alice@host/demo", "alice@host:/demo.git")
+	t.Run("offer", func(t *testing.T) {
+		status, out, stderr := c.run("join", "--link-stdin")
+		if status != exitOK || !strings.Contains(out, "policy: verified") || strings.Contains(out+stderr, code) {
+			t.Fatalf("join did not finish safely (exit %d)", status)
+		}
+		for _, agent := range []string{"claude-code", "codex"} {
+			if strings.Contains(out, "openplexer install "+agent) {
+				t.Errorf("join offered the %s hook for a path with a different Git suffix", agent)
+			}
+		}
+	})
+	t.Run("install", func(t *testing.T) {
+		checkJoinSkipsPortableHooks(t, c, root, code)
+	})
 }
 
 func checkJoinSkipsPortableHooks(t *testing.T, c cli, root, code string) {

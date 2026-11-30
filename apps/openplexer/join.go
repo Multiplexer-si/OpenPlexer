@@ -168,7 +168,7 @@ func sameRepository(repo, remote string) bool {
 	}
 	if project.host != "" {
 		return project.scheme == origin.scheme && strings.EqualFold(project.host, origin.host) &&
-			project.port == origin.port && project.path == origin.path
+			project.port == origin.port && project.user == origin.user && project.path == origin.path
 	}
 	// A project recorded as a repository slug has no transport path.
 	projectSlug, originSlug := repositorySlug(project.path), repositorySlug(origin.path)
@@ -187,7 +187,7 @@ func repositorySlug(path string) string {
 }
 
 type repositoryLocation struct {
-	scheme, host, port, path string
+	scheme, host, port, user, path string
 }
 
 func repositoryParts(name string) repositoryLocation {
@@ -198,27 +198,39 @@ func repositoryParts(name string) repositoryLocation {
 		if err != nil || u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 			return repositoryLocation{}
 		}
-		location = repositoryLocation{u.Scheme, u.Hostname(), u.Port(), u.EscapedPath()}
+		location = repositoryLocation{scheme: u.Scheme, host: u.Hostname(), port: u.Port(), path: u.EscapedPath()}
 		if location.scheme == "ssh" || location.scheme == "git" {
 			location.path = u.Path
+		}
+		if location.scheme == "ssh" {
+			location.user = u.User.Username()
 		}
 		if location.port == defaultGitPort(location.scheme) {
 			location.port = ""
 		}
 	case strings.Contains(name, ":"):
 		host, path, _ := strings.Cut(name, ":")
-		if _, afterUser, found := strings.Cut(host, "@"); found {
-			host = afterUser
+		var user string
+		if at := strings.LastIndexByte(host, '@'); at >= 0 {
+			user, host = host[:at], host[at+1:]
+			if user == "" {
+				return repositoryLocation{}
+			}
 		}
 		if host == "" {
 			return repositoryLocation{}
 		}
-		location = repositoryLocation{scheme: "ssh", host: host, path: path}
+		location = repositoryLocation{scheme: "ssh", host: host, user: user, path: path}
 	default:
 		location.path = name
 	}
 	if (location.scheme == "ssh" || location.scheme == "git") && strings.HasPrefix(location.path, "/~") {
 		location.path = location.path[1:]
+	}
+	if location.user != "" {
+		if tail, ok := strings.CutPrefix(location.path, "~"+location.user+"/"); ok {
+			location.path = "~/" + tail
+		}
 	}
 	return location
 }

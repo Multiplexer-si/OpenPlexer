@@ -9,7 +9,7 @@ On each machine, use macOS or Linux with Git, Go 1.27 or later, and make. Keep t
 ```sh
 git clone https://github.com/Multiplexer-si/OpenPlexer.git "$HOME/openplexer-source" &&
   cd "$HOME/openplexer-source" &&
-  git checkout --detach 4a153602d10ac5f9a46fc198954aa8d671eee005 &&
+  git checkout --detach 4fafef9146a3bbf3c6be48a54933cbe8dd7dc1a1 &&
   make build &&
   export PATH="$HOME/openplexer-source/bin:$PATH" &&
   openplexer --version
@@ -19,7 +19,7 @@ The build puts three binaries in `bin/`. The version command prints `dev`. Expor
 
 ## Lead: prepare the signed policy
 
-For a team hub, use the existing project and its latest signed policy. Keep a copy of the unsigned policy JSON for the next publication. Choose a fresh member ID. Before reusing an ID, remove its old role assignments and temporary grants from every project policy. The project repository should match the Git origin, for example `example-team/hello` for `https://github.com/example-team/hello.git`.
+For a team hub, use the existing project and its latest signed policy. Keep a copy of the unsigned policy JSON for the next publication. Choose a fresh member ID. Before reusing an ID, remove its old role assignments and temporary grants from every project policy. The example uses the repository slug `example-team/hello` for `https://github.com/example-team/hello.git`. If the project records a remote URL, use the [matching rules for portable hooks](#developer-finish-joining).
 
 For a trial, run one of the two local hubs below. Both examples use port 8787, which must be free. Keep one terminal for the lead, one for the hub, and one for the developer.
 
@@ -221,7 +221,7 @@ The reply has `"state":"revoked"`. An already redeemed invite requires member re
 
 ## Developer: finish joining
 
-After approval, rerun the same join command with the same link from the same checkout. The saved pending state lets this laptop resume the claim. An invite without approval completes on the first run. Before the lead publishes the grant, expect:
+After approval, rerun the same join command with the same link from the same checkout. The saved pending state lets this laptop resume the claim. If you specified `--home`, you can use a different spelling that identifies the same destination on that filesystem. An invite without approval completes on the first run. Before the lead publishes the grant, expect:
 
 ```text
 project: prj-demo
@@ -234,7 +234,11 @@ no policy role yet
 Room status skipped because a status event requires an agent session.
 ```
 
-The signed defaults apply. This policy denies writes without a grant. Decline the login service for now if you want to try the freshness check with the daemon stopped. The interactive join offers portable hooks if the Git origin matches the project repository. With standard input it prints follow-up commands. To opt in during a scripted join, use `--install-hook` for both portable hooks and `--install-service` for the login service on macOS or Linux.
+The signed defaults apply. This policy denies writes without a grant.
+
+Join offers portable hooks if the Git origin matches the project repository. When the project records a remote URL, the path must match exactly, including any `.git` suffix. A Git server can serve `demo` and `demo.git` as separate repositories. For SSH, use the same SSH account in both addresses. Review and trust each hook in your agent before use.
+
+Join also offers to install and start the login service. Decline it for now if you want to try the freshness check with the daemon stopped. With standard input, join prints follow-up commands. To opt in during a scripted join, use `--install-hook` for both portable hooks in a matching checkout and `--install-service` for the login service on macOS or Linux.
 
 ## Lead: publish the grant
 
@@ -322,6 +326,8 @@ openplexer service status
 ```
 
 Install prints `installed service <name> for <home>` and the log location. Status starts with `service: running` when the daemon is up. It prints the name, PID when available, daemon heartbeat when available, log location, and policy state. A running service can still have stale policy. Status can also show `missing`, `stopped`, or `failed`, with service manager details when available. Add `--home` after the subcommand to select a different home.
+
+An older service can start a daemon that appears to be running in the foreground. Reinstall proceeds in that case only if the service manager confirms it owns the daemon process. If install tells you to stop a foreground daemon, stop it before retrying.
 
 On macOS, status lists two paths under the joined home. Read them or follow them live. Paste the home path printed by status.
 
