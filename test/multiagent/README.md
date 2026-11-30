@@ -18,7 +18,7 @@ The command exits 0 when all steps pass. It writes CLI versions, models, the Ope
 
 `go test -count=1 ./test/multiagent` works offline in both modes. Its flow test substitutes agents, binaries, and HTTP responses in process.
 
-The command prints the path to a private temporary directory with both projects, audit logs, Room logs, agent output, and member tokens. Keep it private and delete it when you finish reviewing the run. The runner stops the daemons and any Go hub it started on exit.
+The command prints the path to a private temporary directory with both projects, audit logs, Room logs, agent output, and member tokens. Keep it private and delete it when you finish reviewing the run. On exit the runner stops the daemons and any Go hub it started and removes the run-local Codex login link. This covers failures, Ctrl-C, and `SIGTERM`. A `SIGKILL` skips cleanup and can leave a live link at `dev-b/state/auth.json`.
 
 The runner starts agent commands with an empty environment and passes through `HOME`, `USER`, `PATH`, `SHELL`, and `TMPDIR`. The hook uses the participant's `OPENPLEXER_HOME` in the run directory. The hub and Room daemons use homes in the run directory.
 

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/multiplexer-si/openplexer/test/internal/agentcli"
 )
@@ -67,6 +70,70 @@ func TestPreflightRejectsMissingCodexAuth(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "codex-started")); !errors.Is(err, os.ErrNotExist) {
 		t.Error("Codex started with missing auth.json")
+	}
+}
+
+func TestMultiagentRemovesCodexAuthOnFailure(t *testing.T) {
+	if os.Getenv("TEST_MULTIAGENT_EXIT") == "1" {
+		os.Args = []string{"multiagent", "-hub-url", "https://worker.example", "-lead-token-file", "missing-lead"}
+		os.Exit(mainExit())
+	}
+	for _, tc := range []struct {
+		name, statusCommand, wantFailure string
+	}{
+		{"rejected login", "exit 9", "codex login status failed"},
+		{"version setup failure", "exit 0", "exit status 7"},
+		{"interrupted login", `kill -TERM "$PPID"; exec /bin/sleep 60`, "context canceled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(home, "test", "multiagent"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeFake(t, filepath.Join(home, "test", "multiagent", "README.md"), nil)
+			writeFake(t, filepath.Join(home, "auth.json"), nil)
+			for name, script := range map[string]string{
+				"claude": "#!/bin/sh\nprintf '{\"loggedIn\":true}\\n'\n",
+				"codex": `#!/bin/sh
+set -eu
+case "$*" in
+  'login --help') test -L "$CODEX_HOME/auth.json"; printf '  status  Show login status\n' ;;
+  'login status') test -L "$CODEX_HOME/auth.json"; ` + tc.statusCommand + ` ;;
+  '--version') test -L "$CODEX_HOME/auth.json"; exit 7 ;;
+  *) exit 99 ;;
+esac
+`,
+			} {
+				if err := os.WriteFile(filepath.Join(home, name), []byte(script), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, self, "-test.run=^TestMultiagentRemovesCodexAuthOnFailure$")
+			cmd.Dir = home
+			cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PATH=" + home, "CODEX_HOME=" + home,
+				"TEST_MULTIAGENT_EXIT=1"}
+			output, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(output), tc.wantFailure) {
+				t.Fatalf("want controlled %s, got %v: %s", tc.name, err, output)
+			}
+			runs, err := filepath.Glob(filepath.Join(home, "openplexer-multiagent-*"))
+			if err != nil || len(runs) != 1 {
+				t.Fatalf("want one preserved run directory, got %v (%v)", runs, err)
+			}
+			if _, err := os.Lstat(filepath.Join(runs[0], "dev-b", "state", "auth.json")); !os.IsNotExist(err) {
+				t.Errorf("saved login link remained after %s: %v", tc.name, err)
+			}
+			if _, err := os.Stat(filepath.Join(home, "auth.json")); err != nil {
+				t.Errorf("saved login was removed: %v", err)
+			}
+		})
 	}
 }
 
