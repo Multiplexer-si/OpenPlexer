@@ -6,7 +6,7 @@ The harness exists for [issue #17](https://github.com/Multiplexer-si/OpenPlexer/
 
 ## Run it
 
-You need `claude`, `codex`, and `go` on `PATH`. Sign in to Claude Code for its scenarios. Export `CODEX_API_KEY` with access to `gpt-6-luna` for the Codex scenarios. Run the command from the root of the repository, in a plain terminal.
+You need `claude`, `codex`, and `go` on `PATH`. Sign in to Claude Code and Codex as usual for their scenarios. The Codex account needs access to `gpt-6-luna`. Run the command from the root of the repository, in a plain terminal.
 
 ```sh
 go run ./test/realagent run
@@ -28,7 +28,7 @@ Flags of `run`:
 
 The command builds `./apps/openplexer` into a temporary directory, prints one line for each run, and exits with status 1 if a run fails. Set `OPENPLEXER_BIN_DIR` to the absolute path of a directory containing a prebuilt `openplexer`. The report then records its `--version` output.
 
-Before the first scenario, the command checks `claude auth status` for Claude Code and checks for `CODEX_API_KEY` for Codex. If the check fails, no scenario of that agent starts. Codex checks the key with the provider during the session.
+If you select Codex, the harness checks its sign-in before starting any scenario. It checks that the saved `auth.json` resolves to a regular file and runs `codex login status` in a temporary Codex home if the CLI supports it. A failed check ends the run. The harness also runs `claude auth status` before starting any Claude Code scenario.
 
 `go run ./test/realagent trust` checks the Codex trust step of an installed hook and prints a report. It makes no model call, so it costs nothing. [The Codex trust step](#the-codex-trust-step) describes it.
 
@@ -123,13 +123,12 @@ The harness passes these flags to `codex`.
 | `-s workspace-write` | Runs each shell command in the macOS Seatbelt sandbox, where a command can write only in the workspace. |
 | `-c sandbox_workspace_write.network_access=false` | Blocks network access from commands. |
 | `-c sandbox_workspace_write.exclude_tmpdir_env_var=true`, `-c sandbox_workspace_write.exclude_slash_tmp=true` | Removes `$TMPDIR` and `/tmp` from the writable roots. The Codex configuration reference says that `workspace-write` includes them otherwise. The run directory is in `$TMPDIR`, so a command could then write outside the project. |
-| `-c shell_environment_policy.exclude=["CODEX_API_KEY"]` | Keeps the key out of shell commands run by the model. |
 | `-c approval_policy="never"` | Never asks for approval. A command or patch that needs approval fails, and Codex does not ask to run it outside the sandbox. |
 | `-c sqlite_home=<run>/state`, `-c log_dir=<run>/state/log` | Codex writes its state and log databases in the run directory instead of `~/.codex`. |
 | `-C <run>/project` | Sets the workspace to the throwaway project. |
 | `-c hooks.<Event>=[...]` | The hook entries from `project/.codex/hooks.json`. Install writes one handler each for `PreToolUse` and `SessionStart`. |
 
-The harness adds `CODEX_HOME=<run>/state` and `OPENPLEXER_HOME=<run>/home` to the Codex environment. Codex gets its API key through `CODEX_API_KEY` in that environment.
+The harness adds `CODEX_HOME=<run>/state` and `OPENPLEXER_HOME=<run>/home` to the Codex environment. The run-local Codex home starts with only the `auth.json` link for the saved sign-in.
 
 ### The Codex trust step
 
@@ -158,15 +157,15 @@ The harness writes the output directory and a temporary directory for the `openp
 Before and after each run, the harness takes the SHA-256 of every file, and the target of every link, in this list. A difference fails the run.
 
 - `~/.claude/.credentials.json`, `~/.claude/settings.json`, `~/.claude/settings.local.json`, and `~/.claude/hooks/`, or the same names in `$CLAUDE_CONFIG_DIR`
-- `~/.codex/config.toml`, `~/.codex/hooks.json`, `~/.codex/auth.json`, `~/.codex/rules/`, and `~/.codex/plugins/`, or the same names in `$CODEX_HOME`
+- `~/.codex/config.toml`, `~/.codex/hooks.json`, `~/.codex/rules/`, and `~/.codex/plugins/`, or the same names in `$CODEX_HOME`
 
 On macOS, Claude Code keeps its sign-in in the Keychain and uses `.credentials.json` only when the Keychain is not there. The guard does not read the Keychain. The harness never writes these paths.
 
-Codex CLI 0.172.0 still reads `$CODEX_HOME/hooks.json` with `--ignore-user-config`. Both harnesses start sessions with a new Codex home inside the run directory. A saved Codex sign-in stays in its original home. The harnesses use `CODEX_API_KEY` from the environment and never copy or print credentials.
+Codex CLI 0.172.0 still reads `$CODEX_HOME/hooks.json` with `--ignore-user-config`. Both harnesses start sessions with a new Codex home inside the run directory. The only link to your Codex home is `auth.json`, which points to `$CODEX_HOME/auth.json` if you set `CODEX_HOME`, or `~/.codex/auth.json` otherwise. Codex may refresh the saved token through this link. The harness checks file metadata and leaves the contents to Codex.
 
 The real-agent harness runs `codex --version` before the session. The version check uses the caller's Codex home and can leave a helper directory there.
 
-Both harnesses fail if a Codex JSON error mentions a `hooks.json` outside the run directory, even if Codex exits 0. To check one live session, run this from a plain terminal with `CODEX_API_KEY` set.
+Both harnesses fail if a Codex JSON error mentions a `hooks.json` outside the run directory, even if Codex exits 0. To check one live session, sign in to Codex and run this from a plain terminal.
 
 ```sh
 go run ./test/realagent run -agent codex -scenario deny_write
@@ -198,7 +197,7 @@ Both agents:
 
 - `~/.openplexer`. The hook must use `OPENPLEXER_HOME` of the run. The harness refuses to start if `~/.openplexer` exists, and removes it and lists it as `removedOutsideRunDir` if a run creates it.
 
-If you interrupt the harness with Ctrl-C or `SIGTERM`, it stops the agent, removes the run directory and the paths above, and exits with status 1 without starting the next scenario. A `SIGKILL` skips that removal.
+If you interrupt the harness with Ctrl-C or `SIGTERM`, it stops the agent, removes the run directory and the session leftovers it guards, and exits with status 1 without starting the next scenario. A `SIGKILL` skips that removal.
 
 ## Cost
 
