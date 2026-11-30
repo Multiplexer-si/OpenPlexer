@@ -229,15 +229,30 @@ func TestRemoteAdminRejectsUnsafeInputsAndRedactsErrors(t *testing.T) {
 
 func TestRemoteKeyCommands(t *testing.T) {
 	token := testToken("lead fixture")
-	const kid = "audit-staged_1"
+	const (
+		kid           = "audit-staged_1"
+		dashKid       = "--NZhcpFxpJP4Rtxj9N7P6mTWnMacHk5CWfTB7c_79s"
+		underscoreKid = "_FpyO0u3cfhqngpTfoo-jIYgbAuT9RhPtwNoE-Xe2L4"
+	)
 	for _, tc := range []struct {
 		name, command, purpose, kid, reply, method, path, body, output string
 		status                                                         int
 	}{
 		{name: "stage", command: "stage-key", purpose: "audit", reply: `{"kty":"EC","kid":"audit-staged_1"}`,
 			method: "POST", path: "/api/v1/admin/keys/audit", output: kid + "\n"},
+		{name: "stage leading dash", command: "stage-key", purpose: "policy", reply: `{"kid":"` + dashKid + `"}`,
+			method: "POST", path: "/api/v1/admin/keys/policy", output: dashKid + "\n"},
+		{name: "stage leading underscore", command: "stage-key", purpose: "policy", reply: `{"kid":"` + underscoreKid + `"}`,
+			method: "POST", path: "/api/v1/admin/keys/policy", output: underscoreKid + "\n"},
 		{name: "activate", command: "activate-key", purpose: "policy", kid: "staged_1", reply: "{}",
 			method: "PUT", path: "/api/v1/admin/keys/policy/active", body: `{"kid":"staged_1"}`},
+		{name: "activate leading dash", command: "activate-key", purpose: "policy", kid: dashKid, reply: "{}",
+			method: "PUT", path: "/api/v1/admin/keys/policy/active", body: `{"kid":"` + dashKid + `"}`},
+		{name: "activate leading underscore", command: "activate-key", purpose: "policy", kid: underscoreKid, reply: "{}",
+			method: "PUT", path: "/api/v1/admin/keys/policy/active", body: `{"kid":"` + underscoreKid + `"}`},
+		{name: "stage period", command: "stage-key", purpose: "policy", reply: `{"kid":"staged.1"}`,
+			method: "POST", path: "/api/v1/admin/keys/policy", status: 1},
+		{name: "activate period", command: "activate-key", purpose: "policy", kid: "staged.1", status: 1},
 		{name: "duplicate", command: "stage-key", purpose: "audit", reply: `{"kid":"first","kid":"second"}`,
 			method: "POST", path: "/api/v1/admin/keys/audit", status: 1},
 		{name: "wrong case", command: "stage-key", purpose: "policy", reply: `{"Kid":"other"}`,
@@ -267,6 +282,9 @@ func TestRemoteKeyCommands(t *testing.T) {
 			wantCalls := 0
 			if tc.method != "" {
 				wantCalls = 1
+			}
+			if strings.Contains(out.String(), token) || strings.Contains(stderr.String(), token) {
+				t.Fatal("key command disclosed a credential")
 			}
 			if code != tc.status || calls != wantCalls || out.String() != tc.output {
 				t.Fatalf("exit %d, calls %d, stdout %q, stderr %q", code, calls, out.String(), stderr.String())
