@@ -165,13 +165,13 @@ Codex CLI 0.172.0 still reads `$CODEX_HOME/hooks.json` with `--ignore-user-confi
 
 The real-agent harness runs `codex --version` before the session. The version check uses the caller's Codex home and can leave a helper directory there.
 
-Both harnesses fail if a Codex JSON error mentions a `hooks.json` outside the run directory, even if Codex exits 0. To check one live session, sign in to Codex and run this from a plain terminal.
+Both harnesses fail if a Codex JSON error or warning names a path outside the run directory ending in `hooks.json` or `config.toml`, even if Codex exits 0. To check one live session, sign in to Codex and run this from a plain terminal.
 
 ```sh
 go run ./test/realagent run -agent codex -scenario deny_write
 ```
 
-Look for `PASS codex/deny_write` and `reasonReached=true`. In the output directory printed by the command, check `codex/deny_write/agent.stdout` for any error naming an external `hooks.json`. The multi-agent harness keeps the same events in `dev-b/deny.log`.
+Look for `PASS codex/deny_write` and `reasonReached=true`. In the output directory printed by the command, check `codex/deny_write/agent.stdout` for errors or warnings naming either file outside the run directory. The multi-agent harness keeps the same events in `dev-b/deny.log`.
 
 The lists below come from a trace of the files that changed under `~/.claude`, `~/.claude.json`, `~/.config`, `~/.codex`, and `/tmp/claude-<uid>` during the stub runs of 2026-11-17, and from a list of the files under `~/.codex` that changed during the runs of 2026-11-18.
 

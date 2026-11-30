@@ -2,13 +2,15 @@ package agentcli
 
 import (
 	"bufio"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 func CodexArgs(project, state, model string, hooks []string) []string {
@@ -27,29 +29,43 @@ func CodexArgs(project, state, model string, hooks []string) []string {
 	return append(args, hooks...)
 }
 
-var hooksFile = regexp.MustCompile("(?:^|[[:space:]\"'`(])(~?/(?:[^\r\n]*?/)?hooks\\.json)(?:$|[[:space:]:,\"'`)\\]])")
+const pathPart = "[^/[:space:]\"'`<>\\[\\]{}(),;:=!?|]+"
+const configName = "(?:hooks\\.json|config\\.toml)"
+
+var codexConfigPath = regexp.MustCompile("[\"'`]((?:~?/|\\.\\.?/)(?:[^\"'`\r\n]*/)?" + configName + ")[\"'`]|" +
+	"(?:^|[[:space:]\"'`<>\\[({,;:=!?|])" +
+	"((?:~?/|" + pathPart + "/)(?:" + pathPart + "(?:[ \t]+" + pathPart + ")*/)*" + configName + ")")
 
 // CheckCodexHookSources checks the JSON events that Codex emits for hook diagnostics.
-func CheckCodexHookSources(output io.Reader, runDir string) error {
+func CheckCodexHookSources(output io.Reader, runDir, project string) error {
 	lines := bufio.NewScanner(output)
 	lines.Buffer(nil, 16<<20)
 	for lines.Scan() {
-		var event struct {
-			Type string `json:"type"`
-			Item struct {
-				ID      string `json:"id"`
-				Type    string `json:"type"`
-				Message string `json:"message"`
-			} `json:"item"`
-		}
-		if jsonv2.Unmarshal(lines.Bytes(), &event, jsonv2.RejectUnknownMembers(true)) != nil ||
-			event.Type != "item.completed" || event.Item.Type != "error" {
-			continue
-		}
-		for _, match := range hooksFile.FindAllStringSubmatch(event.Item.Message, -1) {
-			rel, err := filepath.Rel(runDir, match[1])
+		message := codexDiagnostic(lines.Bytes())
+		for _, match := range codexConfigPath.FindAllStringSubmatchIndex(message, -1) {
+			var path string
+			if match[2] >= 0 {
+				path = message[match[2]:match[3]]
+			} else {
+				path = message[match[4]:match[5]]
+				end := strings.TrimLeft(message[match[5]:], ".")
+				if end != "" && !strings.ContainsRune(" \t\r\n\"'`<>[]{}(),;:=!?|", rune(end[0])) {
+					continue
+				}
+			}
+			switch {
+			case strings.HasPrefix(path, "~/"):
+				home, err := os.UserHomeDir()
+				if err != nil {
+					return err
+				}
+				path = filepath.Join(home, path[2:])
+			case !filepath.IsAbs(path):
+				path = filepath.Join(project, path)
+			}
+			rel, err := filepath.Rel(runDir, path)
 			if err != nil || !filepath.IsLocal(rel) {
-				return errors.New("Codex reported a hooks.json outside the run directory")
+				return fmt.Errorf("Codex reported a %s outside the run directory", filepath.Base(path))
 			}
 		}
 	}
@@ -57,4 +73,42 @@ func CheckCodexHookSources(output io.Reader, runDir string) error {
 		return fmt.Errorf("check Codex hook diagnostics: %w", err)
 	}
 	return nil
+}
+
+func codexDiagnostic(line []byte) string {
+	strict := jsonv2.RejectUnknownMembers(true)
+	var event struct {
+		Type    string         `json:"type"`
+		Message jsontext.Value `json:"message"`
+		Item    jsontext.Value `json:"item"`
+		Error   jsontext.Value `json:"error"`
+	}
+	if jsonv2.Unmarshal(line, &event, strict) != nil {
+		return ""
+	}
+	switch event.Type {
+	case "error", "warning":
+		var message string
+		if event.Item == nil && event.Error == nil && jsonv2.Unmarshal(event.Message, &message, strict) == nil {
+			return message
+		}
+	case "item.started", "item.updated", "item.completed":
+		var item struct {
+			ID      string `json:"id"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		}
+		if event.Message == nil && event.Error == nil && jsonv2.Unmarshal(event.Item, &item, strict) == nil &&
+			(item.Type == "error" || item.Type == "warning") {
+			return item.Message
+		}
+	case "turn.failed":
+		var failure struct {
+			Message string `json:"message"`
+		}
+		if event.Item == nil && event.Message == nil && jsonv2.Unmarshal(event.Error, &failure, strict) == nil {
+			return failure.Message
+		}
+	}
+	return ""
 }

@@ -113,7 +113,7 @@ func (r *run) runAgent(ctx context.Context, p participant, name, prompt string) 
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		if err := agentcli.CheckCodexHookSources(file, r.dir); err != nil {
+		if err := agentcli.CheckCodexHookSources(file, r.dir, p.project); err != nil {
 			return fmt.Errorf("%s %s session: %w (log %s)", p.name, name, err, log)
 		}
 	}
