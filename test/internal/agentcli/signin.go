@@ -36,18 +36,23 @@ func CheckSignIn(ctx context.Context, name, bin, dir string, env []string) error
 	return nil
 }
 
-// LinkCodexAuth shares only saved login with a fresh run-local Codex home.
-func LinkCodexAuth(home string) error {
+// CodexAuthPath returns the caller's saved login path.
+func CodexAuthPath() (string, error) {
 	userHome := os.Getenv("CODEX_HOME")
 	if userHome == "" {
 		var err error
 		userHome, err = os.UserHomeDir()
 		if err != nil {
-			return err
+			return "", err
 		}
 		userHome = filepath.Join(userHome, ".codex")
 	}
-	auth, err := filepath.Abs(filepath.Join(userHome, "auth.json"))
+	return filepath.Abs(filepath.Join(userHome, "auth.json"))
+}
+
+// LinkCodexAuth shares only saved login with a fresh run-local Codex home.
+func LinkCodexAuth(home string) error {
+	auth, err := CodexAuthPath()
 	if err != nil {
 		return err
 	}

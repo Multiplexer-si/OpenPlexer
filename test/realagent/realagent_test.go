@@ -343,7 +343,7 @@ func TestFingerprintSeesEditsAdditionsRemovalsAndRetargetedLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths := []string{dir, filepath.Join(t.TempDir(), "absent")}
-	before, err := fingerprint(paths)
+	before, err := fingerprint(paths, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func TestFingerprintSeesEditsAdditionsRemovalsAndRetargetedLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	after, err := fingerprint(paths)
+	after, err := fingerprint(paths, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +380,7 @@ func TestFingerprintDoesNotFollowASymlinkedDirectory(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := fingerprint([]string{dir})
+	got, err := fingerprint([]string{dir}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,15 +398,43 @@ func TestAgentGuardSkipsCodexAuth(t *testing.T) {
 	if err := os.WriteFile(auth, nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	paths, err := agentConfig()
+	got, err := agentConfigFingerprint()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(paths, auth) {
+	if _, ok := got[auth]; ok {
 		t.Fatal("the configuration guard would read and hash auth.json")
 	}
-	if _, err := fingerprint(paths); err != nil {
-		t.Fatal(err)
+}
+
+func TestAgentGuardSkipsSymlinkedCodexAuth(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", home)
+	for _, dir := range []string{"plugins", ".claude"} {
+		if err := os.Mkdir(filepath.Join(home, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	auth := filepath.Join(home, "auth.json")
+	for _, target := range []string{"plugins/saved-login", ".claude/settings.json"} {
+		t.Run(target, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(home, target), nil, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, auth); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Remove(auth) })
+			got, err := agentConfigFingerprint()
+			if err != nil {
+				t.Fatalf("configuration guard tried to read the saved login: %v", err)
+			}
+			if _, ok := got[filepath.Join(home, target)]; ok {
+				t.Error("configuration guard recorded a fingerprint for the saved login")
+			}
+		})
 	}
 }
 

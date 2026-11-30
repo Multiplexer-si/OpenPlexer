@@ -4,10 +4,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/multiplexer-si/openplexer/test/internal/agentcli"
 )
 
 func agentDir(env, dotDir string) (string, error) {
@@ -21,28 +24,28 @@ func agentDir(env, dotDir string) (string, error) {
 	return filepath.Join(home, dotDir), nil
 }
 
-func agentConfig() ([]string, error) {
+func agentConfigFingerprint() (map[string]string, error) {
 	claudeDir, err := agentDir("CLAUDE_CONFIG_DIR", ".claude")
 	if err != nil {
 		return nil, err
 	}
-	codexDir, err := agentDir("CODEX_HOME", ".codex")
+	authPath, err := agentcli.CodexAuthPath()
 	if err != nil {
 		return nil, err
 	}
-	return []string{
+	auth, err := os.Stat(authPath)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	return fingerprint([]string{
 		filepath.Join(claudeDir, ".credentials.json"),
 		filepath.Join(claudeDir, "settings.json"),
 		filepath.Join(claudeDir, "settings.local.json"),
 		filepath.Join(claudeDir, "hooks"),
-		filepath.Join(codexDir, "config.toml"),
-		filepath.Join(codexDir, "hooks.json"),
-		filepath.Join(codexDir, "rules"),
-		filepath.Join(codexDir, "plugins"),
-	}, nil
+	}, auth)
 }
 
-func fingerprint(paths []string) (map[string]string, error) {
+func fingerprint(paths []string, auth fs.FileInfo) (map[string]string, error) {
 	out := map[string]string{}
 	for _, root := range paths {
 		if _, err := os.Lstat(root); os.IsNotExist(err) {
@@ -62,7 +65,25 @@ func fingerprint(paths []string) (map[string]string, error) {
 				out[path] = "dir"
 				return nil
 			}
-			data, err := os.ReadFile(path)
+			// The saved Codex login may resolve to a file in a guarded Claude path.
+			if auth != nil {
+				info, err := d.Info()
+				if err != nil || os.SameFile(info, auth) {
+					return err
+				}
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			if auth != nil {
+				info, err := file.Stat()
+				if err != nil || os.SameFile(info, auth) {
+					return err
+				}
+			}
+			data, err := io.ReadAll(file)
 			sum := sha256.Sum256(data)
 			out[path] = "sha256:" + hex.EncodeToString(sum[:])
 			return err

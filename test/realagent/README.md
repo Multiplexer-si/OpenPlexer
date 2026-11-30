@@ -157,9 +157,8 @@ The harness writes the output directory and a temporary directory for the `openp
 Before and after each run, the harness takes the SHA-256 of every file, and the target of every link, in this list. A difference fails the run.
 
 - `~/.claude/.credentials.json`, `~/.claude/settings.json`, `~/.claude/settings.local.json`, and `~/.claude/hooks/`, or the same names in `$CLAUDE_CONFIG_DIR`
-- `~/.codex/config.toml`, `~/.codex/hooks.json`, `~/.codex/rules/`, and `~/.codex/plugins/`, or the same names in `$CODEX_HOME`
 
-On macOS, Claude Code keeps its sign-in in the Keychain and uses `.credentials.json` only when the Keychain is not there. The guard does not read the Keychain. The harness never writes these paths.
+On macOS, Claude Code keeps its sign-in in the Keychain and uses `.credentials.json` only when the Keychain is not there. The guard does not read the Keychain. The harness never writes these paths. The guard skips the saved Codex login even if it resolves to a file in a guarded Claude path.
 
 Codex CLI 0.172.0 still reads `$CODEX_HOME/hooks.json` with `--ignore-user-config`. Both harnesses start sessions with a new Codex home inside the run directory. The only link to your Codex home is `auth.json`, which points to `$CODEX_HOME/auth.json` if you set `CODEX_HOME`, or `~/.codex/auth.json` otherwise. Codex may refresh the saved token through this link. The harness checks file metadata and leaves the contents to Codex.
 

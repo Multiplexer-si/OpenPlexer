@@ -217,11 +217,7 @@ func runOne(ctx context.Context, a agent, s scenario, bin, version, outDir strin
 	if err := agentcli.RequireAbsent(left); err != nil {
 		return nil, err
 	}
-	guard, err := agentConfig()
-	if err != nil {
-		return nil, err
-	}
-	before, err := fingerprint(guard)
+	before, err := agentConfigFingerprint()
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +268,7 @@ func runOne(ctx context.Context, a agent, s scenario, bin, version, outDir strin
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	after, err := fingerprint(guard)
+	after, err := agentConfigFingerprint()
 	if err != nil {
 		return nil, err
 	}
