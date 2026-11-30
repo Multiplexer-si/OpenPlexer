@@ -48,23 +48,25 @@ func TestOnboardingEntryPoints(t *testing.T) {
 }
 
 func TestOnboardingJoinAndServiceGuidance(t *testing.T) {
-	guide, err := os.ReadFile(filepath.Join(moduleRoot, "docs", "onboarding.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, check := range []struct {
 		name, heading, phrase, requirement string
 	}{
-		{"git-suffix", "Developer: finish joining", "including any `.git` suffix", "remote paths must match including the Git suffix"},
-		{"ssh-account", "Developer: finish joining", "same SSH account", "SSH remotes must use the same account"},
-		{"resolved-ssh-path", "Developer: finish joining", "match the resolved repository path", "the join guide must tell readers to match the resolved SSH repository path"},
-		{"home-alias", "Developer: finish joining", "same destination on that filesystem", "a pending join can resume through an equivalent home path"},
-		{"legacy-service", "Developer: run the login service", "service manager confirms it owns the daemon process", "a legacy reinstall needs service manager ownership"},
+		{"git-suffix", "Developer: finish joining",
+			"When the project records a remote URL, match the repository path, including any `.git` suffix.",
+			"remote paths must match including the Git suffix"},
+		{"ssh-remote", "Developer: finish joining",
+			"For SSH, match the resolved repository path and use the same SSH account in both addresses.",
+			"SSH remotes must match the resolved path and use the same account"},
+		{"home-alias", "Developer: finish joining",
+			"If you specified `--home`, you can use a different spelling that identifies the same destination on that filesystem.",
+			"a pending join with an explicit home can resume through an equivalent path"},
+		{"legacy-service", "Developer: run the login service",
+			"An older service can start a daemon that appears to be running in the foreground. " +
+				"Reinstall proceeds in that case only if the service manager confirms it owns the daemon process.",
+			"a legacy reinstall needs service manager ownership"},
 	} {
 		t.Run(check.name, func(t *testing.T) {
-			_, section, found := strings.Cut(string(guide), "\n## "+check.heading+"\n")
-			section, _, _ = strings.Cut(section, "\n## ")
-			if !found || !strings.Contains(section, check.phrase) {
+			if !strings.Contains(docSection(t, "onboarding.md", check.heading), check.phrase) {
 				t.Error(check.requirement)
 			}
 		})
@@ -72,13 +74,10 @@ func TestOnboardingJoinAndServiceGuidance(t *testing.T) {
 }
 
 func TestOnboardingCloudflareRedeployGuidance(t *testing.T) {
-	guide, err := os.ReadFile(filepath.Join(moduleRoot, "docs", "cloudflare.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, section, found := strings.Cut(string(guide), "\n## 10. Redeploy\n")
-	section, _, _ = strings.Cut(section, "\n## ")
-	if !found || !strings.Contains(section, "wrapping binding your signing keys use") || !strings.Contains(section, "`WRAP_KEY_V2`") {
+	section := docSection(t, "cloudflare.md", "10. Redeploy")
+	const check = "Check that the wrapping binding your signing keys use is listed. " +
+		"After the rotation in step 8, check for `WRAP_KEY_V2`."
+	if !strings.Contains(section, check) {
 		t.Error("the redeploy check must name the wrapping binding in use and specify WRAP_KEY_V2 after rotation")
 	}
 }
@@ -86,7 +85,7 @@ func TestOnboardingCloudflareRedeployGuidance(t *testing.T) {
 func TestOnboardingSourcePin(t *testing.T) {
 	const want = "4cfa77f08fd10bb7b3d6a977217a50d19a4cbc21"
 	script := shExample(t, "onboarding.md", "Build the binaries")
-	_, checkout, found := strings.Cut(script, "git checkout --detach ")
+	_, checkout, found := strings.Cut(script, "\n  git checkout --detach ")
 	pin, _, end := strings.Cut(checkout, " &&\n")
 	if !found || !end {
 		t.Fatal("missing detached source checkout in the build example")
@@ -123,7 +122,9 @@ func TestOnboardingEdgeCaseGuidance(t *testing.T) {
 		phrases             []string
 	}{
 		{"discarded-approval", "onboarding.md", "Recover a join or stale policy", []string{
-			"This clears the local reservation and staged state. " +
+			"In the same checkout, run `openplexer join --discard-pending`. " +
+				"Expect `discarded the pending join` or `no pending join`. " +
+				"This clears the local reservation and staged state. " +
 				"If the invite was waiting for approval, the hub still lists it as `pending_approval` after discard. " +
 				"The same link returns HTTP 409 even from the same checkout. " +
 				"The lead must revoke the invite and issue a new link.",
@@ -132,6 +133,10 @@ func TestOnboardingEdgeCaseGuidance(t *testing.T) {
 			"A join that returns HTTP 409 leaves a local reservation. " +
 				"The first discard after the conflict prints `discarded the pending join`. " +
 				"Discard that reservation before using the new link.",
+		}},
+		{"discard-recovery", "onboarding.md", "Recover a join or stale policy", []string{
+			"If the home is already in place and awaits registration, resume with the same link. " +
+				"A redeemed invite can recover the same pending claim for 24 hours while its original credential is active.",
 		}},
 		{"onboarding-back-off", "onboarding.md", "Recover a join or stale policy", []string{
 			backoff,
@@ -319,6 +324,13 @@ exec "$test_hub" "$command" --data-dir "$test_data" "$@"
 				data, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
+				}
+				page, err := s.ListMembers(project, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(page.Members) != 1 || page.Members[0].MemberID != "mem-ben" {
+					t.Fatal("hub roster must keep only mem-ben after revocation")
 				}
 				if name == "rejected-publication" {
 					if runErr == nil || string(data) != draft {
