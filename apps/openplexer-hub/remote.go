@@ -27,6 +27,10 @@ const credentialLimit = 4096
 const remoteAdminLimit = 64 << 10
 
 var remoteID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
+
+// A raw base64url SHA-256 digest ends with two zero bits in its last character.
+var remoteKeyDigest = regexp.MustCompile(`^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`)
+
 var compactJWS = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
 
 type remoteAdmin struct {
@@ -254,6 +258,14 @@ func keyPath(purpose string) (string, error) {
 	return adminPath + "/keys/" + purpose, nil
 }
 
+func validRemoteKeyID(purpose, kid string) bool {
+	if purpose == "audit" {
+		digest, ok := strings.CutPrefix(kid, "audit-")
+		return ok && remoteKeyDigest.MatchString(digest)
+	}
+	return remoteKeyDigest.MatchString(kid)
+}
+
 func (h remoteAdmin) stageKey(purpose string, stdout io.Writer) error {
 	path, err := keyPath(purpose)
 	if err != nil {
@@ -266,9 +278,18 @@ func (h remoteAdmin) stageKey(purpose string, stdout io.Writer) error {
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, remoteAdminLimit+1))
 	var jwk struct {
-		Kid string `json:"kid"`
+		Kid    string          `json:"kid"`
+		Alg    json.RawMessage `json:"alg"`
+		Use    json.RawMessage `json:"use"`
+		Kty    json.RawMessage `json:"kty"`
+		Crv    json.RawMessage `json:"crv"`
+		X      json.RawMessage `json:"x"`
+		Y      json.RawMessage `json:"y"`
+		KeyOps json.RawMessage `json:"key_ops"`
+		Ext    json.RawMessage `json:"ext"`
 	}
-	if err != nil || len(data) > remoteAdminLimit || jsonv2.Unmarshal(data, &jwk) != nil || !remoteID.MatchString(jwk.Kid) {
+	if err != nil || len(data) > remoteAdminLimit ||
+		jsonv2.Unmarshal(data, &jwk, jsonv2.RejectUnknownMembers(true)) != nil || !validRemoteKeyID(purpose, jwk.Kid) {
 		return errors.New("invalid staged key response from hub")
 	}
 	_, err = fmt.Fprintln(stdout, jwk.Kid)
@@ -280,7 +301,7 @@ func (h remoteAdmin) activateKey(purpose, kid string) error {
 	if err != nil {
 		return err
 	}
-	if !remoteID.MatchString(kid) {
+	if !validRemoteKeyID(purpose, kid) {
 		return errors.New("activate-key requires a valid --kid")
 	}
 	body, err := json.Marshal(map[string]string{"kid": kid})
