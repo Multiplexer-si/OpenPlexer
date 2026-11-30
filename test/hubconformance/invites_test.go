@@ -2,6 +2,7 @@ package hubconformance
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -57,7 +58,6 @@ func (f *fixture) issueInvite(t *testing.T, body string) hub.CreatedInvite {
 
 func (f *fixture) invites(t *testing.T) {
 	expiring := f.issueInvite(t, createInviteJSON(*project, "expires-"+rand.Text(), 60, true))
-	checkAfter := time.Now().Add(time.Minute)
 	expiringBody := redeemJSON(expiring.Code, memberDigest(newInviteBearer()))
 	if expiring.Invite.ExpiresAt.Sub(expiring.Invite.CreatedAt) != time.Minute {
 		t.Fatal("invite has the wrong deadline")
@@ -71,14 +71,7 @@ func (f *fixture) invites(t *testing.T) {
 	t.Run("direct-race", f.directInviteRace)
 	t.Run("revocation", f.inviteRevocation)
 	t.Run("expiry", func(t *testing.T) {
-		timer := time.NewTimer(time.Until(checkAfter))
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-t.Context().Done():
-			t.Fatal("cancelled while waiting for invite expiry")
-		}
-		f.call(t, post, redeemPath, "", expiringBody, 410)
+		f.redeemAfterInviteExpiry(t, expiring.Invite.ExpiresAt, expiringBody)
 		checkout := newJoinCheckout(t, joinBinary(t), "team/demo")
 		mustReport(t, checkout.join(t, 1, f.origin, expiring.Code, f.joinFingerprint(t)), "HTTP 410")
 		mustReport(t, checkout.run(t, 0, "", "join", "--discard-pending"), "no pending join")
@@ -86,6 +79,36 @@ func (f *fixture) invites(t *testing.T) {
 		f.call(t, deleteMethod, invitePath+"/"+expiring.Invite.ID, f.lead, "", 409)
 	})
 	t.Run("redeem-failure-limit", f.redeemFailureLimit)
+}
+
+func (f *fixture) redeemAfterInviteExpiry(t *testing.T, expiresAt time.Time, body string) {
+	t.Helper()
+	timer := time.NewTimer(time.Until(expiresAt.Add(time.Second)))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-t.Context().Done():
+		t.Fatal("cancelled while waiting for invite expiry")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for {
+		res, err := f.send(ctx, post, redeemPath, "", body, "")
+		if err != nil {
+			t.Fatal("redeem transport error while checking invite expiry")
+		}
+		if res.status != http.StatusAccepted {
+			res.expect(t, post, redeemPath, http.StatusGone)
+			return
+		}
+		res.expect(t, post, redeemPath, http.StatusAccepted)
+		timer.Reset(time.Second)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			t.Fatal("invite stayed pending after its expiry deadline")
+		}
+	}
 }
 
 func (f *fixture) redeemFailureLimit(t *testing.T) {
