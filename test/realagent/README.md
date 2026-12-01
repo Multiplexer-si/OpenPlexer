@@ -164,7 +164,9 @@ Codex CLI 0.172.0 still reads `$CODEX_HOME/hooks.json` with `--ignore-user-confi
 
 The harness leaves the caller's Codex configuration out of the guard. The sign-in, version, trust, and session commands all use run-local Codex homes.
 
-Both harnesses fail on any mention of `hooks.json` or `config.toml` in Codex session output, including plain text. JSON item events for agent messages and command execution are exempt.
+Both harnesses check Codex session stdout and stderr line by line. They fail if `hooks.json` or `config.toml` appears anywhere in a decoded JSON key or string value. Matching is case-sensitive. In `item.started`, `item.updated`, and `item.completed` events, they skip the `item` object when its type is `agent_message` or `command_execution`. They still check the rest of the event.
+
+Duplicate JSON keys fail the check. If a line does not decode as JSON, the harnesses search the original text. They also expand Unicode escapes for ASCII characters and search again. A warning that contains `hooks\u002ejson` still matches.
 
 To run the canary, put Codex CLI 0.172.0 on `PATH` and run this from the repository root. The test uses a fake caller home and an unreachable model endpoint. It needs no sign-in.
 

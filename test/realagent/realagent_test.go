@@ -350,7 +350,12 @@ exec /bin/cat
 		{"escaped nested diagnostic", `{"type":"warning","details":[false,{"paths":["/external/config\u002etoml"]}]}`, true},
 		{"escaped diagnostic alongside a large number", `{"type":"warning","details":[1e500,"/external/hooks\u002ejson"]}`, true},
 		{"JSON string diagnostic", `"Ignored /external/hooks\u002ejson"`, true},
-		{"filename in JSON member name", `{"type":"warning","hooks.json":false}`, false},
+		{"filename in JSON member name", `{"type":"warning","hooks.json":false}`, true},
+		{"load warning keyed by path", `{"type":"warning","message":"Configuration file load errors","errors":{"/external/hooks.json":"permission denied"}}`, true},
+		{"load warning keyed by escaped path", `{"type":"warning","message":"Configuration file load errors","errors":{"/external/config\u002etoml":"permission denied"}}`, true},
+		{"escaped key in arrays of objects", `[{"details":[{},{"sources":[{"\/external\/\u0068ooks\u002ejson":null}]}]}]`, true},
+		{"key beside exempt content", `{"type":"item.updated","item":{"type":"agent_message","text":"working"},"warnings":[{"/external/hooks.json":false}]}`, true},
+		{"key inside exempt content", `{"type":"item.completed","item":{"type":"command_execution","result":[{"/external/hooks\u002ejson":false}]}}`, false},
 		{"content item with wrong case", `{"type":"item.completed","item":{"Type":"agent_message","text":"hooks.json"}}`, true},
 		{"duplicate content type", `{"type":"item.completed","item":{"type":"error","type":"agent_message","text":"hooks.json"}}`, true},
 		{"duplicate content type with escaped filename", `{"type":"item.completed","item":{"type":"error","type":"agent_message","text":"hooks\u002ejson"}}`, true},
@@ -360,6 +365,13 @@ exec /bin/cat
 		{"duplicate member", strings.Replace(externalEvent, `"message":`, `"message":"another message","message":`, 1), true},
 		{"unknown member", strings.Replace(externalEvent, `"message":`, `"extra":0,"message":`, 1), true},
 		{"plain text", "error reading hooks.json", true},
+		{"prefixed JSON diagnostic", `warning: {"errors":{"/external/\u0068ooks\u002Ejson":"denied"}}`, true},
+		{"truncated escaped diagnostic", `{"type":"warning","message":"Ignored /external/config\u002etoml`, true},
+		{"multiline JSON diagnostic", `{
+  "errors": {"/external/c\u006fnfig\u002etoml": false}
+}`, true},
+		{"literal filename adjacent to escape", `warning: \u000config.toml`, true},
+		{"escaped path to different file", `warning: /external/config\u002eyaml`, false},
 		{"malformed content event", `{"type":"item.completed","item":{"type":"agent_message","text":"hooks.json"}`, true},
 		{"stderr", "error reading config.toml", true},
 	} {

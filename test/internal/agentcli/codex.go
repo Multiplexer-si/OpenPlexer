@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -34,6 +35,8 @@ var ignoreCodexJSONNumbers = jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(fu
 	return err
 }))
 
+var codexASCIIEscape = regexp.MustCompile(`\\u00[0-7][0-9a-fA-F]`)
+
 // CheckCodexHookSources rejects mentions of hook or config files outside content items.
 func CheckCodexHookSources(output io.Reader) error {
 	lines := bufio.NewScanner(output)
@@ -45,7 +48,13 @@ func CheckCodexHookSources(output io.Reader) error {
 			if errors.Is(err, jsontext.ErrDuplicateName) {
 				return errors.New("check Codex hook diagnostics: duplicate JSON member")
 			}
-			value = string(line)
+			// Plain diagnostics can include escaped JSON fragments. Check both spellings.
+			raw := string(line)
+			decoded := codexASCIIEscape.ReplaceAllStringFunc(raw, func(escape string) string {
+				code, _ := strconv.ParseUint(escape[4:], 16, 8)
+				return string(rune(code))
+			})
+			value = []any{raw, decoded}
 		} else if event, ok := value.(map[string]any); ok {
 			switch event["type"] {
 			case "item.started", "item.updated", "item.completed":
@@ -79,8 +88,8 @@ func codexOutputMentions(value any, name string) bool {
 			}
 		}
 	case map[string]any:
-		for _, child := range value {
-			if codexOutputMentions(child, name) {
+		for key, child := range value {
+			if strings.Contains(key, name) || codexOutputMentions(child, name) {
 				return true
 			}
 		}
