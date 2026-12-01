@@ -33,10 +33,7 @@ func agentConfigFingerprint() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	auth, err := os.Stat(authPath)
-	if err != nil && !os.IsNotExist(err) {
-		return nil, err
-	}
+	auth, _ := os.Stat(authPath)
 	return fingerprint([]string{
 		filepath.Join(claudeDir, ".credentials.json"),
 		filepath.Join(claudeDir, "settings.json"),
@@ -68,8 +65,11 @@ func fingerprint(paths []string, auth fs.FileInfo) (map[string]string, error) {
 			// The saved Codex login may resolve to a file in a guarded Claude path.
 			if auth != nil {
 				info, err := d.Info()
-				if err != nil || os.SameFile(info, auth) {
+				if err != nil {
 					return err
+				}
+				if os.SameFile(info, auth) {
+					return fmt.Errorf("saved Codex login resolves to guarded Claude path %s", path)
 				}
 			}
 			file, err := os.Open(path)
@@ -79,8 +79,11 @@ func fingerprint(paths []string, auth fs.FileInfo) (map[string]string, error) {
 			defer file.Close()
 			if auth != nil {
 				info, err := file.Stat()
-				if err != nil || os.SameFile(info, auth) {
+				if err != nil {
 					return err
+				}
+				if os.SameFile(info, auth) {
+					return fmt.Errorf("saved Codex login resolves to guarded Claude path %s", path)
 				}
 			}
 			data, err := io.ReadAll(file)

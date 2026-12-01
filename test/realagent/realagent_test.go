@@ -494,7 +494,7 @@ func TestAgentGuardSkipsCodexAuth(t *testing.T) {
 	}
 }
 
-func TestAgentGuardSkipsSymlinkedCodexAuth(t *testing.T) {
+func TestAgentGuardRejectsCodexAuthAtGuardedClaudePath(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
@@ -507,7 +507,8 @@ func TestAgentGuardSkipsSymlinkedCodexAuth(t *testing.T) {
 	auth := filepath.Join(home, "auth.json")
 	for _, target := range []string{"plugins/saved-login", ".claude/settings.json"} {
 		t.Run(target, func(t *testing.T) {
-			if err := os.WriteFile(filepath.Join(home, target), nil, 0); err != nil {
+			path := filepath.Join(home, target)
+			if err := os.WriteFile(path, nil, 0); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Symlink(target, auth); err != nil {
@@ -515,13 +516,47 @@ func TestAgentGuardSkipsSymlinkedCodexAuth(t *testing.T) {
 			}
 			t.Cleanup(func() { os.Remove(auth) })
 			got, err := agentConfigFingerprint()
+			if target == ".claude/settings.json" {
+				want := "saved Codex login resolves to guarded Claude path " + path
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("want a guarded-path error, got %v", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("configuration guard tried to read the saved login: %v", err)
 			}
-			if _, ok := got[filepath.Join(home, target)]; ok {
+			if _, ok := got[path]; ok {
 				t.Error("configuration guard recorded a fingerprint for the saved login")
 			}
 		})
+	}
+}
+
+func TestAgentGuardIgnoresCodexAuthStatError(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", home)
+	if err := os.Symlink("auth.json", filepath.Join(home, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(home, ".claude", "settings.json")
+	if err := os.Mkdir(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := agentConfigFingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(got[settings], "sha256:") {
+		t.Error("Claude settings were not fingerprinted")
+	}
+	if err := agentcli.LinkCodexAuth(t.TempDir()); err == nil || !strings.Contains(err.Error(), "auth.json") {
+		t.Fatalf("want a Codex auth error, got %v", err)
 	}
 }
 
