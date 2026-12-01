@@ -49,12 +49,20 @@ func TestCodexSignInUsesSavedLogin(t *testing.T) {
 			bin := filepath.Join(root, "codex")
 			script := `#!/bin/sh
 set -eu
-[ "$CODEX_HOME" = "$EXPECTED_HOME" ]
 [ -L "$CODEX_HOME/auth.json" ]
 [ ! -e "$CODEX_HOME/hooks.json" ]
 case "$*" in
-  'login --help') printf 'Commands:\n%s\n' "$LOGIN_HELP" ;;
-  'login status') : > "$STATUS_MARKER"; exit "$LOGIN_STATUS" ;;
+  'login --help')
+    [ "$CODEX_HOME" = "$EXPECTED_HOME" ]
+    : > "$CODEX_HOME/config.toml"
+    printf 'Commands:\n%s\n' "$LOGIN_HELP"
+    ;;
+  'login status')
+    [ "$CODEX_HOME" != "$EXPECTED_HOME" ]
+    [ ! -e "$CODEX_HOME/config.toml" ]
+    : > "$STATUS_MARKER"
+    exit "$LOGIN_STATUS"
+    ;;
   *) exit 99 ;;
 esac
 `
@@ -80,13 +88,31 @@ esac
 				t.Fatal("login status did not run")
 			}
 			entries, err := os.ReadDir(state)
-			if err != nil || len(entries) != 1 || entries[0].Name() != "auth.json" {
-				t.Fatalf("want only auth.json in the run-local home, got %v (%v)", entries, err)
+			if err != nil || len(entries) != 2 || entries[0].Name() != "auth.json" || entries[1].Name() != "config.toml" {
+				t.Fatalf("want only the help command's files in its home, got %v (%v)", entries, err)
 			}
 			if target, err := os.Readlink(filepath.Join(state, "auth.json")); err != nil || target != auth {
 				t.Fatalf("want a symlink to the user's auth.json, got %q (%v)", target, err)
 			}
 		})
+	}
+}
+
+func TestLinkCodexAuthRequiresEmptyHome(t *testing.T) {
+	caller, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", caller)
+	t.Setenv("CODEX_HOME", caller)
+	if err := os.WriteFile(filepath.Join(caller, "auth.json"), nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "hooks.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := LinkCodexAuth(home); err == nil || !strings.Contains(err.Error(), "must be empty") {
+		t.Errorf("want a non-empty home error, got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "auth.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("auth link in non-empty home: %v", err)
 	}
 }
 

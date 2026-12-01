@@ -52,6 +52,13 @@ func CodexAuthPath() (string, error) {
 
 // LinkCodexAuth shares only saved login with a fresh run-local Codex home.
 func LinkCodexAuth(home string) error {
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		return fmt.Errorf("read run-local Codex home: %w", err)
+	}
+	if len(entries) != 0 {
+		return fmt.Errorf("run-local Codex home %s must be empty", home)
+	}
 	auth, err := CodexAuthPath()
 	if err != nil {
 		return err
@@ -66,7 +73,7 @@ func LinkCodexAuth(home string) error {
 	return os.Symlink(auth, filepath.Join(home, "auth.json"))
 }
 
-func checkCodexSignIn(ctx context.Context, bin, dir string, env []string) error {
+func checkCodexSignIn(ctx context.Context, bin, dir string, env []string) (checkErr error) {
 	var home string
 	for _, entry := range slices.Backward(env) {
 		if value, ok := strings.CutPrefix(entry, "CODEX_HOME="); ok {
@@ -89,8 +96,17 @@ func checkCodexSignIn(ctx context.Context, bin, dir string, env []string) error 
 	for line := range strings.Lines(string(help)) {
 		fields := strings.Fields(line)
 		if len(fields) != 0 && fields[0] == "status" {
+			statusHome, err := os.MkdirTemp(home, "status-")
+			if err != nil {
+				return err
+			}
+			defer func() { checkErr = errors.Join(checkErr, os.RemoveAll(statusHome)) }()
+			if err := LinkCodexAuth(statusHome); err != nil {
+				return err
+			}
 			cmd := exec.CommandContext(ctx, bin, "login", "status")
-			cmd.Dir, cmd.Env = dir, env
+			cmd.Dir = dir
+			cmd.Env = append(slices.Clone(env), "CODEX_HOME="+statusHome)
 			// Keep login status output private. The exit code is enough.
 			if err := cmd.Run(); err != nil {
 				return fmt.Errorf("codex login status failed (%w). Run `codex login` in a plain terminal", errors.Join(err, ctx.Err()))

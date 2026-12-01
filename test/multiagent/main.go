@@ -204,7 +204,7 @@ func (r *run) prepare(ctx context.Context, record *report) error {
 			return err
 		}
 		probe, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := agentcli.CheckSignIn(probe, p.name, p.bin, p.project, p.env)
+		err := p.checkSignIn(probe)
 		cancel()
 		if err != nil {
 			return err
@@ -212,7 +212,7 @@ func (r *run) prepare(ctx context.Context, record *report) error {
 	}
 	for _, p := range []*participant{&r.a, &r.b} {
 		probe, cancel := context.WithTimeout(ctx, 10*time.Second)
-		version, err := runCommand(probe, p.project, p.env, p.bin, nil, "--version")
+		version, err := p.version(probe)
 		cancel()
 		if err != nil {
 			return err

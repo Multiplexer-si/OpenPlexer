@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,6 +66,31 @@ func (p participant) codexHooks() ([]string, error) {
 	return agentcli.HooksOverrides(filepath.Join(p.project, ".codex", "hooks.json"), nil)
 }
 
+func (p participant) checkSignIn(ctx context.Context) (checkErr error) {
+	env := p.env
+	if p.name == "codex" {
+		home := p.path("signin")
+		if err := os.Mkdir(home, 0o700); err != nil {
+			return err
+		}
+		defer func() { checkErr = errors.Join(checkErr, os.RemoveAll(home)) }()
+		env = append(slices.Clone(env), "CODEX_HOME="+home)
+	}
+	return agentcli.CheckSignIn(ctx, p.name, p.bin, p.project, env)
+}
+
+func (p participant) version(ctx context.Context) ([]byte, error) {
+	env := p.env
+	if p.name == "codex" {
+		home := p.path("version")
+		if err := os.Mkdir(home, 0o700); err != nil {
+			return nil, err
+		}
+		env = append(slices.Clone(env), "CODEX_HOME="+home)
+	}
+	return runCommand(ctx, p.project, env, p.bin, nil, "--version")
+}
+
 func (r *run) runAgent(ctx context.Context, p participant, name, prompt string) (runErr error) {
 	var args, leftovers []string
 	switch p.name {
@@ -81,6 +107,9 @@ func (r *run) runAgent(ctx context.Context, p participant, name, prompt string) 
 	case "codex":
 		hooks, err := p.codexHooks()
 		if err != nil {
+			return err
+		}
+		if err := agentcli.LinkCodexAuth(p.path("state")); err != nil {
 			return err
 		}
 		args = agentcli.CodexArgs(p.project, p.path("state"), p.model, hooks)
