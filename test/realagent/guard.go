@@ -3,11 +3,15 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/multiplexer-si/openplexer/test/internal/agentcli"
 )
 
 func agentDir(env, dotDir string) (string, error) {
@@ -21,29 +25,34 @@ func agentDir(env, dotDir string) (string, error) {
 	return filepath.Join(home, dotDir), nil
 }
 
-func agentConfig() ([]string, error) {
+func agentConfigFingerprint() (map[string]string, error) {
 	claudeDir, err := agentDir("CLAUDE_CONFIG_DIR", ".claude")
 	if err != nil {
 		return nil, err
 	}
-	codexDir, err := agentDir("CODEX_HOME", ".codex")
+	authPath, err := agentcli.CodexAuthPath()
 	if err != nil {
 		return nil, err
 	}
-	return []string{
+	// Claude-only runs may have no saved login entry. A dangling login link is an error.
+	auth, err := os.Lstat(authPath)
+	if err == nil && auth.Mode()&fs.ModeSymlink != 0 {
+		auth, err = os.Stat(authPath)
+		if err != nil {
+			return nil, fmt.Errorf("identify saved Codex login target: %w", err)
+		}
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("identify saved Codex login: %w", err)
+	}
+	return fingerprint([]string{
 		filepath.Join(claudeDir, ".credentials.json"),
 		filepath.Join(claudeDir, "settings.json"),
 		filepath.Join(claudeDir, "settings.local.json"),
 		filepath.Join(claudeDir, "hooks"),
-		filepath.Join(codexDir, "config.toml"),
-		filepath.Join(codexDir, "hooks.json"),
-		filepath.Join(codexDir, "auth.json"),
-		filepath.Join(codexDir, "rules"),
-		filepath.Join(codexDir, "plugins"),
-	}, nil
+	}, auth)
 }
 
-func fingerprint(paths []string) (map[string]string, error) {
+func fingerprint(paths []string, auth fs.FileInfo) (map[string]string, error) {
 	out := map[string]string{}
 	for _, root := range paths {
 		if _, err := os.Lstat(root); os.IsNotExist(err) {
@@ -63,7 +72,31 @@ func fingerprint(paths []string) (map[string]string, error) {
 				out[path] = "dir"
 				return nil
 			}
-			data, err := os.ReadFile(path)
+			// The saved Codex login may resolve to a file in a guarded Claude path.
+			if auth != nil {
+				info, err := d.Info()
+				if err != nil {
+					return err
+				}
+				if os.SameFile(info, auth) {
+					return fmt.Errorf("saved Codex login resolves to guarded Claude path %s", path)
+				}
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			if auth != nil {
+				info, err := file.Stat()
+				if err != nil {
+					return err
+				}
+				if os.SameFile(info, auth) {
+					return fmt.Errorf("saved Codex login resolves to guarded Claude path %s", path)
+				}
+			}
+			data, err := io.ReadAll(file)
 			sum := sha256.Sum256(data)
 			out[path] = "sha256:" + hex.EncodeToString(sum[:])
 			return err

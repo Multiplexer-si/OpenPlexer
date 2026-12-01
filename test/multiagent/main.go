@@ -72,7 +72,7 @@ func main() {
 	os.Exit(mainExit())
 }
 
-func mainExit() int {
+func mainExit() (code int) {
 	r := &run{client: &http.Client{
 		Transport: &http.Transport{}, Timeout: 2 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -98,7 +98,12 @@ func mainExit() int {
 	defer cancel()
 	r.agent, r.command, r.start = r.runAgent, runCommand, startProcess
 	record := newReport()
-	defer r.cleanup()
+	defer func() {
+		if err := r.cleanup(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			code = 1
+		}
+	}()
 	err := record.run(ctx, r.steps(), func(ctx context.Context) error { return r.prepare(ctx, record) })
 	if r.dir != "" {
 		fmt.Printf("Private run directory: %s\n", r.dir)
@@ -162,7 +167,7 @@ func (r *run) steps() []step {
 
 func (r *run) prepare(ctx context.Context, record *report) error {
 	if !filepath.IsAbs(os.Getenv("HOME")) {
-		return errors.New("HOME must be set to an absolute path to use the existing agent sign-ins")
+		return errors.New("HOME must be set to an absolute path to use the existing Claude sign-in")
 	}
 	binaries := make([]string, 2)
 	for i, agent := range []string{"claude", "codex"} {
@@ -199,7 +204,7 @@ func (r *run) prepare(ctx context.Context, record *report) error {
 			return err
 		}
 		probe, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := agentcli.CheckSignIn(probe, p.name, p.bin, p.project, p.env)
+		err := p.checkSignIn(probe)
 		cancel()
 		if err != nil {
 			return err
@@ -207,7 +212,7 @@ func (r *run) prepare(ctx context.Context, record *report) error {
 	}
 	for _, p := range []*participant{&r.a, &r.b} {
 		probe, cancel := context.WithTimeout(ctx, 10*time.Second)
-		version, err := runCommand(probe, p.project, p.env, p.bin, nil, "--version")
+		version, err := p.version(probe)
 		cancel()
 		if err != nil {
 			return err
@@ -413,8 +418,24 @@ func (r *run) enforce(ctx context.Context) error {
 	return nil
 }
 
-func (r *run) cleanup() {
+func (r *run) cleanup() error {
 	for _, p := range []*process{r.daemonA, r.daemonB, r.hub} {
 		p.stop()
 	}
+	if r.b.root == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(r.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	err = root.Remove(filepath.Join(r.b.member, "state", "auth.json"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove run-local Codex auth: %w", err)
+	}
+	return nil
 }

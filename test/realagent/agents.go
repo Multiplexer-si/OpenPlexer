@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/multiplexer-si/openplexer/test/internal/agentcli"
@@ -41,9 +42,15 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func versionOf(bin string) (string, error) {
-	out, err := exec.Command(bin, "--version").CombinedOutput()
+func versionOf(ctx context.Context, bin, dir string, env []string) (string, error) {
+	cmd := exec.CommandContext(ctx, bin, "--version")
+	cmd.Dir, cmd.Env = dir, env
+	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
+}
+
+func agentEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "CODEX_API_KEY=") })
 }
 
 var claude = agent{
@@ -62,7 +69,7 @@ var claude = agent{
 	prepare: func(ctx context.Context, d runSetup, s scenario) (*exec.Cmd, error) {
 		cmd := exec.CommandContext(ctx, "claude", agentcli.ClaudeArgs(d.sessionID, claudeModel, s.claudeTools)...)
 		cmd.Dir = d.project
-		cmd.Env = agentcli.ClaudeEnv(append(os.Environ(), "OPENPLEXER_HOME="+d.home), d.state)
+		cmd.Env = agentcli.ClaudeEnv(append(agentEnv(), "OPENPLEXER_HOME="+d.home), d.state)
 		cmd.Stdin = strings.NewReader(s.prompt)
 		return cmd, nil
 	},
@@ -97,9 +104,12 @@ var codex = agent{
 		return err
 	},
 	prepare: func(ctx context.Context, d runSetup, s scenario) (*exec.Cmd, error) {
+		if err := agentcli.LinkCodexAuth(d.state); err != nil {
+			return nil, err
+		}
 		cmd := exec.CommandContext(ctx, "codex", agentcli.CodexArgs(d.project, d.state, codexModel, d.codexSessionHooks)...)
 		cmd.Dir = d.project
-		cmd.Env = append(os.Environ(), "OPENPLEXER_HOME="+d.home)
+		cmd.Env = append(agentEnv(), "OPENPLEXER_HOME="+d.home, "CODEX_HOME="+d.state)
 		cmd.Stdin = strings.NewReader(s.prompt)
 		return cmd, nil
 	},

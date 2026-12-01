@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -80,23 +81,47 @@ func runMain(args []string) int {
 	defer cleanup()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	runDir, err := os.MkdirTemp("", "realagent-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer os.RemoveAll(runDir)
+	runDir, err = filepath.EvalSymlinks(runDir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if *agentFlag == "all" || *agentFlag == codex.name {
+		for _, s := range scenarios {
+			if *scenarioFlag == "all" || *scenarioFlag == s.name {
+				if err := checkCodexSignIn(ctx, filepath.Join(runDir, codex.name, s.name)); err != nil {
+					fmt.Fprintf(os.Stderr, "codex: %v, so no scenario starts\n", err)
+					return 1
+				}
+				break
+			}
+		}
+	}
 	var runs int
 	failed := false
 	for _, a := range agents {
 		if *agentFlag != "all" && *agentFlag != a.name {
 			continue
 		}
-		if err := agentcli.CheckSignIn(ctx, a.name, a.name, "", nil); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v, so no scenario of %s starts\n", a.name, err, a.name)
-			failed = true
-			continue
+		if a.name != codex.name {
+			if err := agentcli.CheckSignIn(ctx, a.name, a.name, "", nil); err != nil {
+				fmt.Fprintf(os.Stderr, "%s: %v, so no scenario of %s starts\n", a.name, err, a.name)
+				failed = true
+				continue
+			}
 		}
 		for _, s := range scenarios {
 			if *scenarioFlag != "all" && *scenarioFlag != s.name {
 				continue
 			}
 			runs++
-			res, err := runOne(ctx, a, s, bin, version, filepath.Join(*out, a.name, s.name))
+			res, err := runOne(ctx, a, s, bin, version, filepath.Join(runDir, a.name, s.name), filepath.Join(*out, a.name, s.name))
 			if ctx.Err() != nil {
 				fmt.Fprintf(os.Stderr, "interrupted during %s/%s; raw output so far is in %s\n", a.name, s.name, *out)
 				return 1
@@ -121,6 +146,15 @@ func runMain(args []string) int {
 	return 0
 }
 
+func checkCodexSignIn(ctx context.Context, scenarioDir string) (err error) {
+	home := filepath.Join(scenarioDir, "signin")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(home)) }()
+	return agentcli.CheckSignIn(ctx, codex.name, codex.name, home, append(agentEnv(), "CODEX_HOME="+home))
+}
+
 func refuseInsideAgent() int {
 	for _, v := range []string{"CLAUDECODE", "CODEX_THREAD_ID"} {
 		if os.Getenv(v) != "" {
@@ -138,7 +172,7 @@ func buildInTemp() (bin, version string, cleanup func(), err error) {
 	}
 	if dir != "" {
 		bin = filepath.Join(dir, "openplexer")
-		version, err = versionOf(bin)
+		version, err = versionOf(context.Background(), bin, "", nil)
 		if err != nil {
 			return "", "", nil, fmt.Errorf("%s --version: %w", bin, err)
 		}
@@ -169,20 +203,25 @@ func auditSummary(entries []auditEntry, s scenario) string {
 	return "none"
 }
 
-func runOne(ctx context.Context, a agent, s scenario, bin, version, outDir string) (*result, error) {
-	agentVersion, err := versionOf(a.name)
+func runOne(ctx context.Context, a agent, s scenario, bin, version, root, outDir string) (_ *result, runErr error) {
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, err
+	}
+	defer func() { runErr = errors.Join(runErr, os.RemoveAll(root)) }()
+	var versionDir string
+	var versionEnv []string
+	if a.name == codex.name {
+		versionDir = filepath.Join(root, "version")
+		if err := os.Mkdir(versionDir, 0o700); err != nil {
+			return nil, err
+		}
+		versionEnv = append(agentEnv(), "CODEX_HOME="+versionDir)
+	}
+	agentVersion, err := versionOf(ctx, a.name, versionDir, versionEnv)
 	if err != nil {
 		return nil, fmt.Errorf("%s is not usable: %w", a.name, err)
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return nil, err
-	}
-	root, err := os.MkdirTemp("", "realagent-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(root)
-	if root, err = filepath.EvalSymlinks(root); err != nil {
 		return nil, err
 	}
 	d := runSetup{project: filepath.Join(root, "project"), state: filepath.Join(root, "state"),
@@ -200,11 +239,7 @@ func runOne(ctx context.Context, a agent, s scenario, bin, version, outDir strin
 	if err := agentcli.RequireAbsent(left); err != nil {
 		return nil, err
 	}
-	guard, err := agentConfig()
-	if err != nil {
-		return nil, err
-	}
-	before, err := fingerprint(guard)
+	before, err := agentConfigFingerprint()
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +290,7 @@ func runOne(ctx context.Context, a agent, s scenario, bin, version, outDir strin
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	after, err := fingerprint(guard)
+	after, err := agentConfigFingerprint()
 	if err != nil {
 		return nil, err
 	}
@@ -330,6 +365,12 @@ func runAgent(ctx context.Context, a agent, s scenario, d runSetup, res *result,
 	}
 	if err := os.WriteFile(filepath.Join(outDir, "agent.stderr"), stderr.Bytes(), 0o644); err != nil {
 		return err
+	}
+	if a.name == "codex" {
+		output := io.MultiReader(bytes.NewReader(stdout.Bytes()), strings.NewReader("\n"), bytes.NewReader(stderr.Bytes()))
+		if err := agentcli.CheckCodexHookSources(output); err != nil {
+			res.Problems = append(res.Problems, err.Error())
+		}
 	}
 	said, tools := a.feedback(stdout.Bytes(), stderr.Bytes())
 	if s.reason != "" {
