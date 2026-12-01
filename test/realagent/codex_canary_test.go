@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -59,7 +62,7 @@ func TestCodexHookIsolationCanary(t *testing.T) {
 	}
 
 	if !t.Run("caller home", func(t *testing.T) {
-		runCodexCanary(t, bin, home, callerCodex, project, tmp)
+		runCodexCanary(t, bin, home, callerCodex, project, tmp, markers)
 		for event, marker := range markers {
 			if err := os.Remove(marker); err != nil {
 				t.Errorf("%s control marker: %v", event, err)
@@ -69,7 +72,7 @@ func TestCodexHookIsolationCanary(t *testing.T) {
 		return
 	}
 	t.Run("run-local home", func(t *testing.T) {
-		runCodexCanary(t, bin, home, state, project, tmp)
+		runCodexCanary(t, bin, home, state, project, tmp, nil)
 		for event, marker := range markers {
 			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("%s marker in isolated run: %v", event, err)
@@ -88,25 +91,29 @@ func TestCodexCanaryRequiresWorkingArms(t *testing.T) {
 	const completed = `printf '%s\n' '{"type":"turn.completed"}'` + "\n"
 	const failed = `printf '%s\n' '{"type":"turn.failed","error":{"message":"initialization failed"}}'` + "\n"
 	const startupError = `printf '%s\n' '{"type":"error","message":"initialization failed"}'` + "\n"
-	const providerFailure = `printf '%s\n' '{"type":"error","message":"Connection failed: error sending request"}' '{"type":"turn.failed","error":{"message":"Connection failed: error sending request"}}'` + "\n"
+	const reconnecting = `printf '%s\n' '{"type":"error","message":"Reconnecting... 1/5"}'` + "\n"
 	const markers = "/usr/bin/touch session-start.marker user-prompt-submit.marker\n"
-	const success = thread + turn + completed
-	const unreachable = thread + turn + providerFailure + "exit 1\n"
+	const stayAlive = "exec /bin/sleep 60\n"
+	const progress = thread + turn
+	const control = progress + "/usr/bin/touch session-start.marker\n/bin/sleep 0.05\n/usr/bin/touch user-prompt-submit.marker\n" + stayAlive
 	for _, tc := range []struct {
 		name, control, isolated string
 		wantExit                int
 		wantIsolated            bool
 	}{
-		{"successful arms", markers + success, success, 0, true},
-		{"unreachable provider", markers + unreachable, unreachable, 0, true},
-		{"isolated failed turn", markers + success, thread + turn + failed + "exit 9\n", 1, true},
-		{"isolated failed after progress", markers + success, thread + turn + failed + "exit 1\n", 1, true},
-		{"isolated failed before progress", markers + success, failed + success, 1, true},
-		{"isolated missing thread", markers + success, turn + completed, 1, true},
-		{"isolated unexpected exit", markers + success, success + "exit 9\n", 1, true},
-		{"isolated startup stderr", markers + success, "printf '%s\\n' 'Error: initialization failed' >&2\n" + unreachable, 1, true},
-		{"control startup error", startupError + markers + success, success, 1, false},
-		{"control without markers", success, success, 1, false},
+		{"stops both arms at checkpoint", control, progress + reconnecting + stayAlive, 0, true},
+		{"control nonzero before checkpoint", thread + "exit 9\n", progress + stayAlive, 1, false},
+		{"control deadline before checkpoint", markers + thread + stayAlive, progress + stayAlive, 1, false},
+		{"control startup error", startupError + markers + progress + completed, progress + stayAlive, 1, false},
+		{"control without markers", progress + completed, progress + stayAlive, 1, false},
+		{"control exits before stop", markers + progress + completed, progress + stayAlive, 1, false},
+		{"isolated failed after progress", control, progress + failed + "exit 1\n", 1, true},
+		{"isolated failed before progress", control, failed + progress + completed, 1, true},
+		{"isolated missing thread", control, turn + completed, 1, true},
+		{"isolated unexpected exit", control, progress + completed + "exit 9\n", 1, true},
+		{"isolated exits before stop", control, progress + completed, 1, true},
+		{"isolated startup stderr", control, "printf '%s\\n' 'Error: initialization failed' >&2\n" + progress + stayAlive, 1, true},
+		{"isolated hook fires during grace", control, progress + "/bin/sleep 0.05\n" + markers + stayAlive, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -130,7 +137,7 @@ func TestCodexCanaryRequiresWorkingArms(t *testing.T) {
 	}
 }
 
-func runCodexCanary(t *testing.T, bin, home, codexHome, project, tmp string) {
+func runCodexCanary(t *testing.T, bin, home, codexHome, project, tmp string, markers map[string]string) {
 	t.Helper()
 	const deadProvider = "http://127.0.0.1:1"
 	overrides := []string{
@@ -145,19 +152,45 @@ func runCodexCanary(t *testing.T, bin, home, codexHome, project, tmp string) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, agentcli.CodexArgs(project, codexHome, codexModel, overrides)...)
+	cmd := exec.Command(bin, agentcli.CodexArgs(project, codexHome, codexModel, overrides)...)
 	cmd.Dir = project
 	cmd.Env = []string{"HOME=" + home, "CODEX_HOME=" + codexHome, "TMPDIR=" + tmp,
 		"PATH=" + os.Getenv("PATH"), "SHELL=/bin/sh", "HTTP_PROXY=" + deadProvider,
 		"HTTPS_PROXY=" + deadProvider, "ALL_PROXY=" + deadProvider, "NO_PROXY=127.0.0.1",
 	}
 	cmd.Stdin = strings.NewReader("Hook isolation canary.")
+	stdout, output := io.Pipe()
+	defer stdout.Close()
+	defer output.Close()
+	cmd.Stdout = output
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = time.Second
-	stdout, runErr := cmd.Output()
-	if ctx.Err() != nil || cmd.ProcessState == nil {
-		t.Fatalf("Codex execution: %v (context: %v)", runErr, ctx.Err())
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start Codex: %v", err)
+	}
+	waited := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		output.Close()
+		waited <- err
+	}()
+	progress := make(chan struct{})
+	eventsDone := make(chan struct{})
+	var eventErr error
+	go func() {
+		eventErr = scanCodexCanaryEvents(stdout, progress)
+		close(eventsDone)
+		// Keep draining stdout if the parser stopped on an error.
+		io.Copy(io.Discard, stdout)
+	}()
+
+	checkpointErr := waitForCodexCanaryCheckpoint(ctx, progress, eventsDone, markers)
+	killErr := cmd.Process.Kill()
+	runErr := <-waited
+	<-eventsDone
+	if eventErr != nil {
+		t.Fatal(eventErr)
 	}
 	for line := range strings.Lines(stderr.String()) {
 		line = strings.ToLower(strings.TrimSpace(line))
@@ -165,58 +198,105 @@ func runCodexCanary(t *testing.T, bin, home, codexHome, project, tmp string) {
 			t.Fatalf("Codex reported a startup error on stderr (exit: %v)", runErr)
 		}
 	}
+	if checkpointErr != nil {
+		t.Fatalf("Codex did not reach the hook checkpoint: %v (exit: %v)", checkpointErr, runErr)
+	}
+	status, _ := cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if killErr != nil || status.Signal() != syscall.SIGKILL {
+		t.Fatalf("Codex exited without the canary stop (stop: %v, exit: %v)", killErr, runErr)
+	}
+}
 
-	// The unreachable provider can fail only after Codex attempts the model request.
-	const connectionFailure = "Connection failed: error sending request"
+func waitForCodexCanaryCheckpoint(ctx context.Context, progress, eventsDone <-chan struct{}, markers map[string]string) error {
+	exited := errors.New("Codex output closed")
+	select {
+	case <-progress:
+	case <-eventsDone:
+		return exited
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	interval := 10 * time.Millisecond
+	if markers == nil {
+		interval = 500 * time.Millisecond
+	}
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			allPresent := true
+			for event, marker := range markers {
+				if _, err := os.Stat(marker); errors.Is(err, os.ErrNotExist) {
+					allPresent = false
+				} else if err != nil {
+					return fmt.Errorf("%s control marker: %w", event, err)
+				}
+			}
+			if allPresent {
+				return ctx.Err()
+			}
+		case <-eventsDone:
+			return exited
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func scanCodexCanaryEvents(stdout io.Reader, progress chan<- struct{}) error {
 	var threadStarted, turnStarted bool
-	var terminal string
-	lines := bufio.NewScanner(bytes.NewReader(stdout))
+	lines := bufio.NewScanner(stdout)
 	lines.Buffer(nil, 16<<20)
+	lines.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		// Stopping Codex can interrupt a final JSON line.
+		if atEOF && bytes.IndexByte(data, '\n') < 0 {
+			return len(data), nil, nil
+		}
+		return bufio.ScanLines(data, atEOF)
+	})
 	for lines.Scan() {
 		var event struct {
 			Type    string `json:"type"`
 			Message string `json:"message"`
-			Error   struct {
-				Message string `json:"message"`
-			} `json:"error"`
-			Item struct {
+			Item    struct {
 				Type string `json:"type"`
 			} `json:"item"`
 		}
 		if jsonv2.Unmarshal(lines.Bytes(), &event) != nil || event.Type == "" {
-			t.Fatalf("Codex produced an invalid JSON event (exit: %v)", runErr)
+			return errors.New("Codex produced an invalid JSON event")
 		}
 		switch event.Type {
 		case "thread.started":
 			threadStarted = true
 		case "turn.started":
 			if !threadStarted {
-				t.Fatalf("Codex started a turn before a thread (exit: %v)", runErr)
+				return errors.New("Codex started a turn before a thread")
 			}
-			turnStarted = true
+			if !turnStarted {
+				turnStarted = true
+				close(progress)
+			}
 		case "error":
-			if !turnStarted || !strings.HasPrefix(event.Message, connectionFailure) {
-				t.Fatalf("Codex reported an unexpected error (turn started: %t, exit: %v)", turnStarted, runErr)
+			// The dead provider may report connection errors while Codex retries.
+			if !turnStarted || (!strings.HasPrefix(event.Message, "Connection failed: error sending request") && !strings.HasPrefix(event.Message, "Reconnecting... ")) {
+				return fmt.Errorf("Codex reported an unexpected error (turn started: %t)", turnStarted)
 			}
 		case "item.completed":
 			if !turnStarted && event.Item.Type == "error" {
-				t.Fatalf("Codex reported an error item before the turn (exit: %v)", runErr)
+				return errors.New("Codex reported an error item before the turn")
 			}
-		case "turn.failed", "turn.completed":
-			if !turnStarted || terminal != "" || (event.Type == "turn.failed" && !strings.HasPrefix(event.Error.Message, connectionFailure)) {
-				t.Fatalf("Codex reported an unexpected turn result (turn started: %t, exit: %v)", turnStarted, runErr)
+		case "turn.failed":
+			return errors.New("Codex reported a failed turn")
+		case "turn.completed":
+			if !turnStarted {
+				return errors.New("Codex completed a turn before it started")
 			}
-			terminal = event.Type
 		}
 	}
 	if err := lines.Err(); err != nil {
-		t.Fatalf("read Codex events: %v (exit: %v)", err, runErr)
+		return fmt.Errorf("read Codex events: %w", err)
 	}
-	var exitErr *exec.ExitError
-	switch {
-	case terminal == "turn.completed" && runErr == nil:
-	case terminal == "turn.failed" && errors.As(runErr, &exitErr) && exitErr.ExitCode() == 1:
-	default:
-		t.Fatalf("Codex did not finish the probe as expected (thread started: %t, turn started: %t, result: %q, exit: %v)", threadStarted, turnStarted, terminal, runErr)
-	}
+	return nil
 }
