@@ -305,7 +305,11 @@ func TestCodexSessionChecksHookDiagnostics(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "auth.json"), nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "codex"), []byte("#!/bin/sh\n/bin/cat\n"), 0o700); err != nil {
+	const stub = `#!/bin/sh
+if [ "$TEST_CODEX_STDERR" = 1 ]; then exec /bin/cat >&2; fi
+exec /bin/cat
+`
+	if err := os.WriteFile(filepath.Join(root, "codex"), []byte(stub), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	d := runSetup{project: filepath.Join(root, "project"), state: filepath.Join(root, "live state")}
@@ -322,6 +326,7 @@ func TestCodexSessionChecksHookDiagnostics(t *testing.T) {
 		{"user home", externalEvent, true},
 		{"custom home", fmt.Sprintf(event, "failed to parse hooks config "+root+"-other/user config/hooks.json: invalid JSON"), true},
 		{"sentence punctuation", fmt.Sprintf(event, "Could not load "+filepath.Join(root+"-other", "hooks.json")+"."), true},
+		{"unquoted path with parentheses", fmt.Sprintf(event, "Could not load /Personal (work)/hooks.json."), true},
 		{"warning item", strings.Replace(fmt.Sprintf(event, "Ignored ["+filepath.Join(root+"-other", "config.toml")+"]"), `"type":"error"`, `"type":"warning"`, 1), true},
 		{"quoted path with punctuation", fmt.Sprintf(event, "Ignored '"+filepath.Join(root+"-other", "settings [old]", "config.toml")+"'"), true},
 		{"top-level error", fmt.Sprintf(`{"type":"error","message":%q}`, "source="+filepath.Join(root+"-other", "hooks.json")), true},
@@ -329,17 +334,28 @@ func TestCodexSessionChecksHookDiagnostics(t *testing.T) {
 		{"failed turn", fmt.Sprintf(`{"type":"turn.failed","error":{"message":%q}}`, "could not load "+filepath.Join(root+"-other", "config.toml")), true},
 		{"relative external path", fmt.Sprintf(event, "read ../../custom/config.toml; ignored"), true},
 		{"multiple paths", fmt.Sprintf(event, "compared "+filepath.Join(d.state, "hooks.json")+" with "+filepath.Join(root+"-other", "config.toml")), true},
-		{"relative run home", fmt.Sprintf(event, "read ../live state/hooks.json"), false},
-		{"quoted run home with punctuation", fmt.Sprintf(event, "Ignored '"+filepath.Join(d.state, "settings (old)", "config.toml")+"'"), false},
-		{"run home", fmt.Sprintf(event, "clamping SessionEnd hook timeout to 3s in "+filepath.Join(d.state, "hooks.json")), false},
-		{"backup file", fmt.Sprintf(event, "read ~/.codex/hooks.json.bak"), false},
-		{"config backup", fmt.Sprintf(event, "read ~/.codex/config.toml.bak"), false},
-		{"non-error item", strings.Replace(externalEvent, `"type":"error"`, `"type":"agent_message"`, 1), false},
-		{"wrong case", strings.Replace(externalEvent, `"message"`, `"Message"`, 1), false},
-		{"duplicate member", strings.Replace(externalEvent, `"message":`, `"message":"another message","message":`, 1), false},
-		{"unknown member", strings.Replace(externalEvent, `"message":`, `"extra":0,"message":`, 1), false},
+		{"relative run home", fmt.Sprintf(event, "read ../live state/hooks.json"), true},
+		{"quoted run home with punctuation", fmt.Sprintf(event, "Ignored '"+filepath.Join(d.state, "settings (old)", "config.toml")+"'"), true},
+		{"run home", fmt.Sprintf(event, "clamping SessionEnd hook timeout to 3s in "+filepath.Join(d.state, "hooks.json")), true},
+		{"backup file", fmt.Sprintf(event, "read ~/.codex/hooks.json.bak"), true},
+		{"config backup", fmt.Sprintf(event, "read ~/.codex/config.toml.bak"), true},
+		{"agent message", `{"type":"item.completed","extra":0,"item":{"id":"item_2","type":"agent_message","text":"Read hooks.json."}}`, false},
+		{"command execution", `{"type":"item.updated","item":{"id":"item_2","type":"command_execution","command":"ls config.toml"}}`, false},
+		{"content item with wrong case", `{"type":"item.completed","item":{"Type":"agent_message","text":"hooks.json"}}`, true},
+		{"duplicate content type", `{"type":"item.completed","item":{"type":"error","type":"agent_message","text":"hooks.json"}}`, true},
+		{"content item outside item event", `{"type":"error","item":{"type":"agent_message","text":"hooks.json"}}`, true},
+		{"unrecognized item", `{"type":"item.completed","item":{"type":"unrecognized","text":"hooks.json"}}`, true},
+		{"wrong case", strings.Replace(externalEvent, `"message"`, `"Message"`, 1), true},
+		{"duplicate member", strings.Replace(externalEvent, `"message":`, `"message":"another message","message":`, 1), true},
+		{"unknown member", strings.Replace(externalEvent, `"message":`, `"extra":0,"message":`, 1), true},
+		{"plain text", "error reading hooks.json", true},
+		{"malformed content event", `{"type":"item.completed","item":{"type":"agent_message","text":"hooks.json"}`, true},
+		{"stderr", "error reading config.toml", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "stderr" {
+				t.Setenv("TEST_CODEX_STDERR", "1")
+			}
 			if err := os.Mkdir(d.state, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -350,10 +366,10 @@ func TestCodexSessionChecksHookDiagnostics(t *testing.T) {
 				t.Fatal(err)
 			}
 			hasProblem := slices.ContainsFunc(res.Problems, func(problem string) bool {
-				return strings.Contains(problem, "hooks.json outside the run directory") || strings.Contains(problem, "config.toml outside the run directory")
+				return strings.Contains(problem, "hooks.json") || strings.Contains(problem, "config.toml")
 			})
 			if hasProblem != tc.wantProblem {
-				t.Errorf("external hook problem = %t, want %t", hasProblem, tc.wantProblem)
+				t.Errorf("configuration mention flagged = %t, want %t", hasProblem, tc.wantProblem)
 			}
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -366,7 +367,8 @@ func runAgent(ctx context.Context, a agent, s scenario, d runSetup, res *result,
 		return err
 	}
 	if a.name == "codex" {
-		if err := agentcli.CheckCodexHookSources(bytes.NewReader(stdout.Bytes()), filepath.Dir(d.project), d.project); err != nil {
+		output := io.MultiReader(bytes.NewReader(stdout.Bytes()), strings.NewReader("\n"), bytes.NewReader(stderr.Bytes()))
+		if err := agentcli.CheckCodexHookSources(output); err != nil {
 			res.Problems = append(res.Problems, err.Error())
 		}
 	}

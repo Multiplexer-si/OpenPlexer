@@ -153,8 +153,8 @@ func TestCodexSessionRejectsExternalHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFake(t, hooks, []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}`))
-	const output = `{"type":"item.completed","item":{"id":"item_2","type":"error","message":"clamping SessionEnd hook timeout to 3s in ~/.codex/hooks.json"}}` + "\n"
-	if err := r.runAgent(t.Context(), p, "deny", output); err == nil || !strings.Contains(err.Error(), "hooks.json outside the run directory") {
+	const output = `{"type":"item.completed","item":{"id":"item_2","type":"error","message":"Could not load /Personal (work)/hooks.json."}}` + "\n"
+	if err := r.runAgent(t.Context(), p, "deny", output); err == nil || !strings.Contains(err.Error(), "hooks.json") {
 		t.Fatalf("expected a failure for external hooks, got %v", err)
 	}
 }
