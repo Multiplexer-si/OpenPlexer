@@ -9,7 +9,7 @@ On each machine, use macOS or Linux with Git, Go 1.27 or later, and make. Keep t
 ```sh
 git clone https://github.com/Multiplexer-si/OpenPlexer.git "$HOME/openplexer-source" &&
   cd "$HOME/openplexer-source" &&
-  git checkout --detach 4cfa77f08fd10bb7b3d6a977217a50d19a4cbc21 &&
+  git checkout --detach c0ea123889947069e0288496728409d3ef0459a7 &&
   make build &&
   export PATH="$HOME/openplexer-source/bin:$PATH" &&
   openplexer --version

@@ -8,7 +8,7 @@ Use a Cloudflare account with permission to deploy Workers and create Durable Ob
 
 Workers Free allows 100,000 Worker requests per day and 10 ms of CPU per Worker request. It also allows 100,000 Durable Object requests per day. Requests over the free limits fail without overage charges. Use Workers Paid for a team that keeps daemons connected all day. Each connected daemon causes about one Durable Object poll per second, or about 86,400 requests per day. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) [Durable Object pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)
 
-On macOS or Linux, install Git, Go 1.27 or later, make, Node 24, npm 11, curl, OpenSSL, and jq. Use the same checkout for the Worker and the three OpenPlexer binaries. Follow [Build the binaries](onboarding.md#build-the-binaries) first.
+On macOS or Linux, install Git, Go 1.27 or later, make, curl, OpenSSL, and jq. Install Node 24 and npm 11, the versions used in CI. Follow [Build the binaries](onboarding.md#build-the-binaries) to check out `c0ea123` and build the three OpenPlexer binaries. Deploy the Worker from the same checkout.
 
 ```sh
 cd "$HOME/openplexer-source/apps/hub-cloudflare"
@@ -25,9 +25,9 @@ export CLOUDFLARE_ACCOUNT_ID='<your-account-id>'
 
 ## 2. Choose the Worker name and hostname
 
-Choose a new Worker name for each team. Edit `wrangler.toml` in the current directory. Keep the bindings and migrations from the checkout. Keep `DEV_MODE` empty.
+Choose a new Worker name for each team. Edit `wrangler.toml` in the current directory. Add `workers_dev` and `preview_urls` above `[vars]`. Keep the bindings and migrations from the checkout. Keep `DEV_MODE` empty.
 
-For `workers.dev`, open **Workers & Pages** in the Cloudflare dashboard for your account. Find the account's label under **Your subdomain**, or register a subdomain there. Use the Worker name and the account subdomain in `HUB_HOSTNAME`. Replace each angle-bracket placeholder in this example. If you need to look up the subdomain after deploying, leave the example hostname for now. The first `npm run deploy` in step 3 prints `https://<name>.<subdomain>.workers.dev`. [Cloudflare workers.dev setup](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
+For `workers.dev`, open **Workers & Pages** in the Cloudflare dashboard for your account. Find the account's label under **Your subdomain**, or register a subdomain there. Replace the Worker name and team ID in this example. If you know the subdomain, set `HUB_HOSTNAME` as shown below. If you need to look up the subdomain after deploying, keep `HUB_HOSTNAME = "hub.example.com"` for the first deploy. The first `npm run deploy` in step 3 prints `https://<name>.<subdomain>.workers.dev`. [Cloudflare workers.dev setup](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
 
 ```toml
 name = "<your-worker-name>"
@@ -64,7 +64,13 @@ hub='https://<your-hub-hostname>'
 
 ## 3. Set secrets and deploy
 
-Run these commands once for a new Worker. They generate the secrets into private files outside the checkout and give Wrangler the values on standard input. The first `secret put` can create a new Worker with the configured name. Check the name before continuing.
+Print the Worker name from `wrangler.toml` and check that it matches the name you chose in step 2.
+
+```sh
+awk '/^\[/ { exit } /^name[[:space:]]*=/ { print }' wrangler.toml
+```
+
+Run these commands once for a new Worker. They generate the secrets into private files outside the checkout and give Wrangler the values on standard input. The first `secret put` can create a new Worker with the configured name. Wrangler asks for confirmation before creating a new Worker.
 
 ```sh
 umask 077
@@ -76,7 +82,7 @@ npx wrangler secret put WRAP_KEY_V1 < "$credentials/wrap-key-v1" &&
 npm run deploy
 ```
 
-If you left `HUB_HOSTNAME` at the example value, copy the hostname from the URL printed by `npm run deploy` into `HUB_HOSTNAME`. Run `npm run deploy` again. Set `hub` to the full HTTPS URL.
+If `HUB_HOSTNAME` is still `hub.example.com`, replace it with the hostname from the URL printed by the first `npm run deploy`. Run `npm run deploy` again. Set `hub` to the full HTTPS URL.
 
 Check the deployment.
 
@@ -115,6 +121,8 @@ second_lead_token=$(mktemp "$credentials/second-lead.XXXXXX") &&
 If issuance was interrupted and the token was lost, check the roster from the first lead account. Remove an unusable second credential before issuing a replacement. The Worker protects the last lead from removal.
 
 Give the second lead their token through a private channel. Keep the lead credentials separately so either person can administer the team. Use the second lead's token before removing the bootstrap secret.
+
+Wrangler asks for confirmation before deleting the bootstrap secret.
 
 ```sh
 openplexer-hub export --hub "$hub" --token-file "$second_lead_token" \
