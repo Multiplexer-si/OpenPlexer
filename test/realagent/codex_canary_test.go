@@ -103,8 +103,9 @@ func TestCodexCanaryRequiresWorkingArms(t *testing.T) {
 	hook0 := errorItem("item.completed", "item_0", hookNotice)
 	hook1 := errorItem("item.completed", "item_1", hookNotice)
 	model := errorItem("item.completed", "item_2", modelNotice)
-	notices := hook0 + hook1 + model
+	notices := hook0 + hook1
 	progress := thread + notices + turn
+	withModelNotice := thread + notices + model + turn
 	// Codex 0.172.0 with the canary's unreachable provider.
 	codexStartup := progress + reconnecting + reconnecting
 	const markers = "/usr/bin/touch session-start.marker user-prompt-submit.marker\n"
@@ -117,6 +118,7 @@ func TestCodexCanaryRequiresWorkingArms(t *testing.T) {
 	}{
 		{"stops both arms at checkpoint", control, progress + reconnecting + stayAlive, 0, true},
 		{"known startup error items", codexStartup + markers + stayAlive, codexStartup + stayAlive, 0, true},
+		{"unexpected pre-turn model notice", withModelNotice + markers + stayAlive, withModelNotice + stayAlive, 1, false},
 		{"wrong model notice", thread + hook0 + hook1 + errorItem("item.completed", "item_2", strings.Replace(modelNotice, codexModel, "other-model", 1)) + turn + markers + stayAlive, progress + stayAlive, 1, false},
 		{"isolated item.started error", control, thread + errorItem("item.started", "item_0", initFailure) + notices + turn + stayAlive, 1, true},
 		{"isolated item.updated error", control, thread + errorItem("item.updated", "item_0", initFailure) + notices + turn + stayAlive, 1, true},
@@ -126,7 +128,7 @@ func TestCodexCanaryRequiresWorkingArms(t *testing.T) {
 		{"isolated error on turn start", control, thread + notices + emit(`{"type":"turn.started","item":{"type":"error","message":"failure"}}`) + stayAlive, 1, true},
 		{"isolated error on retry", control, progress + emit(fmt.Sprintf(`{"type":"error","message":%q,"item":{"type":"error","message":"failure"}}`, retryMessage)) + stayAlive, 1, true},
 		{"isolated nested error on thread start", control, emit(`{"type":"thread.started","extra":[{"it\u0065m":{"type":"error"}}]}`) + notices + turn + stayAlive, 1, true},
-		{"isolated unexpected notice member", control, thread + emit(fmt.Sprintf(`{"type":"item.completed","item":{"type":"error","message":%q,"extra":[{"item":{"type":"error"}}]}}`, hookNotice)) + hook1 + model + turn + stayAlive, 1, true},
+		{"isolated unexpected notice member", control, thread + emit(fmt.Sprintf(`{"type":"item.completed","item":{"type":"error","message":%q,"extra":[{"item":{"type":"error"}}]}}`, hookNotice)) + hook1 + turn + stayAlive, 1, true},
 		{"isolated malformed final write", control, progress + `printf '%s' '{!}'` + "\n" + stayAlive, 1, true},
 		{"isolated duplicate event type", control, thread + notices + emit(`{"type":"error","type":"turn.started"}`) + stayAlive, 1, true},
 		{"isolated wrong case member", control, thread + notices + emit(`{"type":"turn.started","Item":{"type":"error"}}`) + stayAlive, 1, true},
@@ -135,12 +137,12 @@ func TestCodexCanaryRequiresWorkingArms(t *testing.T) {
 		{"isolated late model notice", control, progress + model + stayAlive, 1, true},
 		{"isolated late error without newline", control, progress + `printf '%s' '{"type":"item.completed","item":{"type":"error","message":"failure"}}'` + "\n" + stayAlive, 1, true},
 		{"isolated partial final write", control, progress + `printf '%s' '{"typ'` + "\n" + stayAlive, 0, true},
-		{"isolated missing notice", control, thread + hook0 + model + turn + stayAlive, 1, true},
+		{"isolated missing notice", control, thread + hook0 + turn + stayAlive, 1, true},
 		{"isolated reordered notices", control, thread + model + hook0 + hook1 + turn + stayAlive, 1, true},
 		{"isolated extra hook notice", control, thread + notices + hook0 + turn + stayAlive, 1, true},
 		{"isolated extra unrelated notice", control, thread + notices + errorItem("item.completed", "item_3", initFailure) + turn + stayAlive, 1, true},
 		{"isolated prefixed model notice", control, thread + hook0 + hook1 + errorItem("item.completed", "item_2", "unexpected "+modelNotice) + turn + stayAlive, 1, true},
-		{"isolated suffixed hook notice", control, thread + errorItem("item.completed", "item_0", hookNotice+" unexpected") + hook1 + model + turn + stayAlive, 1, true},
+		{"isolated suffixed hook notice", control, thread + errorItem("item.completed", "item_0", hookNotice+" unexpected") + hook1 + turn + stayAlive, 1, true},
 		{"isolated pre-turn top-level error", control, thread + notices + reconnecting + turn + stayAlive, 1, true},
 		{"control nonzero before checkpoint", thread + "exit 9\n", progress + stayAlive, 1, false},
 		{"control deadline before checkpoint", markers + thread + stayAlive, progress + stayAlive, 1, false},
@@ -289,8 +291,7 @@ func waitForCodexCanaryCheckpoint(ctx context.Context, progress, eventsDone <-ch
 
 func scanCodexCanaryEvents(stdout io.Reader, progress chan<- struct{}) error {
 	const hookTrustNotice = "`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation."
-	const modelMetadataNotice = "Model metadata for `" + codexModel + "` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."
-	notices := [...]string{hookTrustNotice, hookTrustNotice, modelMetadataNotice}
+	notices := [...]string{hookTrustNotice, hookTrustNotice}
 	lines := bufio.NewScanner(stdout)
 	lines.Buffer(nil, 16<<20)
 	lines.Split(func(data []byte, atEOF bool) (int, []byte, error) {
