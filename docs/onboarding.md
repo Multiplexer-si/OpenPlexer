@@ -23,6 +23,8 @@ For a team hub, use the existing project and its latest signed policy. Keep a co
 
 For a trial, run one of the two local hubs below. Both examples use port 8787, which must be free. Keep one terminal for the lead, one for the hub, and one for the developer.
 
+### Set the lead variables
+
 In the lead terminal, create a fresh private directory for credentials and policy drafts. Replace the example IDs, repo, and origin for an existing team.
 
 ```sh
@@ -68,7 +70,7 @@ hub_admin() {
 
 ### Cloudflare Worker
 
-For a deployed Worker, use its configured HTTPS origin and your existing private lead token file. Set `origin` and `lead_token` in the lead terminal. Skip to the helper definition after the local start and initialization below. [Deploy to Cloudflare](cloudflare.md)
+For a deployed Worker, [set the lead variables](#set-the-lead-variables) above. Use the Worker's HTTPS origin for `origin` and your existing private lead token file for `lead_token`. Skip the local setup and [define the Worker lead helper](#define-the-worker-lead-helper). [Deploy to Cloudflare](cloudflare.md)
 
 For a trial you need Node 24, npm 11, OpenSSL, and curl. In the hub terminal, paste the path of the lead terminal's `lab` directory. Wrangler reads the secrets from a private file and keeps SQLite state under the same directory.
 
@@ -104,6 +106,8 @@ openplexer-hub init --hub "$origin" --token-file "$lab/bootstrap.token" \
   openplexer-hub add-project --hub "$origin" --token-file "$lead_token" \
     --id "$project" --repo "$repo"
 ```
+
+#### Define the Worker lead helper
 
 In the lead terminal, define the helper used below.
 

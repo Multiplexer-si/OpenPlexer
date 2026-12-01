@@ -28,21 +28,25 @@ func TestOnboardingEntryPoints(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			guide, err := os.ReadFile(filepath.Join(moduleRoot, filepath.Dir(page.path), page.guide))
+			if err != nil {
+				t.Fatal(err)
+			}
+			anchors := headingAnchors(string(guide))
+			found := false
 			for _, match := range link.FindAllStringSubmatch(string(data), -1) {
 				file, anchor, _ := strings.Cut(match[1], "#")
 				if file != page.guide {
 					continue
 				}
-				guide, err := os.ReadFile(filepath.Join(moduleRoot, filepath.Dir(page.path), file))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if anchor != "" && !headingAnchors(string(guide))[anchor] {
+				found = true
+				if anchor != "" && !anchors[anchor] {
 					t.Errorf("onboarding guide has no anchor %q", anchor)
 				}
-				return
 			}
-			t.Error("missing a link to the team onboarding guide")
+			if !found {
+				t.Error("missing a link to the team onboarding guide")
+			}
 		})
 	}
 }
@@ -122,6 +126,20 @@ func TestOnboardingCloudflareGuide(t *testing.T) {
 		name, heading string
 		phrases       []string
 	}{
+		{"lead-setup", "6. Connect each developer and their agent", []string{
+			"(onboarding.md#set-the-lead-variables) to create `lab` and set `project`, `member`, and `repo`",
+			"set `origin=\"$hub\"` and keep the `lead_token` from step 4",
+			"Define the [Worker `hub_admin` helper](onboarding.md#define-the-worker-lead-helper)",
+			"Continue at [Lead: issue a private invite](onboarding.md#lead-issue-a-private-invite)",
+		}},
+		{"skip-first-bundle", "6. Connect each developer and their agent", []string{
+			"Skip the local hub setup and [Sign the first bundle](onboarding.md#sign-the-first-bundle)",
+			"Step 5 already published version 1",
+		}},
+		{"audit-denial", "7. Export and verify the audit log", []string{
+			"Run `openplexer daemon` from the joined checkout or keep the [login service](onboarding.md#developer-run-the-login-service) running",
+			"`jq` prints `false` and exits 1",
+		}},
 		{"hostname", "2. Choose the Worker name and hostname", []string{
 			"keep `HUB_HOSTNAME = \"hub.example.com\"` for the first deploy",
 		}},
@@ -136,6 +154,9 @@ func TestOnboardingCloudflareGuide(t *testing.T) {
 		}},
 		{"bootstrap-confirmation", "4. Create the lead accounts and project", []string{
 			"Wrangler asks for confirmation before deleting the bootstrap secret",
+		}},
+		{"save-policy", "6. Connect each developer and their agent", []string{
+			`cp "$lab/policy-v2.json" "$credentials/policy.json"`,
 		}},
 		{"ci-versions", "1. Get an account and build the binaries", []string{
 			"Install Node 24 and npm 11, the versions used in CI",

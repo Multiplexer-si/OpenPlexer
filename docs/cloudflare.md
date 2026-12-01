@@ -161,7 +161,15 @@ Use **Room** to replay events or follow live updates, including denials. Use **A
 
 ## 6. Connect each developer and their agent
 
-Follow [Team onboarding](onboarding.md#lead-prepare-the-signed-policy) to send a private invite and publish the developer's grant after redemption. Skip the disposable hub setup. In the onboarding lead commands, set `origin="$hub"` and use the `lead_token` from step 4. After publishing, keep the latest unsigned version as `"$credentials/policy.json"` for rotation or recovery.
+In the operator shell, follow [Set the lead variables](onboarding.md#set-the-lead-variables) to create `lab` and set `project`, `member`, and `repo`. Use the project and repo from step 4 and a fresh member ID. Then set `origin="$hub"` and keep the `lead_token` from step 4.
+
+Define the [Worker `hub_admin` helper](onboarding.md#define-the-worker-lead-helper). Skip the local hub setup and [Sign the first bundle](onboarding.md#sign-the-first-bundle). Step 5 already published version 1. Continue at [Lead: issue a private invite](onboarding.md#lead-issue-a-private-invite) and follow the join, grant, and hook steps.
+
+After publishing the developer's grant, save the latest unsigned draft for rotation or recovery. For the example version 2, run this in the operator shell.
+
+```sh
+cp "$lab/policy-v2.json" "$credentials/policy.json"
+```
 
 For manual recovery, create a replacement credential for a free member ID. If that member already has a credential, remove it first and decide which policy grants to keep. Save the replacement in a fresh private file.
 
@@ -176,6 +184,8 @@ Send the credential privately. Send the project and member IDs, origin, and curr
 
 ## 7. Export and verify the audit log
 
+Run `openplexer daemon` from the joined checkout or keep the [login service](onboarding.md#developer-run-the-login-service) running so the denial from the hook can reach the hub.
+
 Run this in the operator shell. Use a new output directory for each export.
 
 ```sh
@@ -186,7 +196,7 @@ openplexer-verify --export "$audit/export.json" --jwks "$audit/jwks.json" \
 jq -e 'any(.entries[]; .action == "event.policy-denied" and .actor_member_id == "mem-ana")' "$audit/export.json"
 ```
 
-The verifier reports a consistent chain from genesis, with completeness through the checkpoint count. The `jq` check prints `true` once the developer's denial reaches the hub.
+The verifier reports a consistent chain from genesis, with completeness through the checkpoint count. Before the export contains a denial for the example member, `jq` prints `false` and exits 1. Export again after the denial reaches the hub. The `jq` check then prints `true`.
 
 Export and verify daily and before upgrades or key changes. Keep each export, its checkpoint, and the trusted audit JWKS off the hub. Give reviewers the audit JWKS over a trusted channel. An audit export preserves the evidence through its checkpoint. It contains no SQLite state for restoring the team. [Audit logs](audit.md)
 
