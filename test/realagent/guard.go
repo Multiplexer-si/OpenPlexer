@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -33,7 +34,16 @@ func agentConfigFingerprint() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	auth, _ := os.Stat(authPath)
+	// Claude-only runs may have no saved login entry. A dangling login link is an error.
+	auth, err := os.Lstat(authPath)
+	if err == nil && auth.Mode()&fs.ModeSymlink != 0 {
+		auth, err = os.Stat(authPath)
+		if err != nil {
+			return nil, fmt.Errorf("identify saved Codex login target: %w", err)
+		}
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("identify saved Codex login: %w", err)
+	}
 	return fingerprint([]string{
 		filepath.Join(claudeDir, ".credentials.json"),
 		filepath.Join(claudeDir, "settings.json"),

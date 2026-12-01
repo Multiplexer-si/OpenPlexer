@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -533,30 +534,60 @@ func TestAgentGuardRejectsCodexAuthAtGuardedClaudePath(t *testing.T) {
 	}
 }
 
-func TestAgentGuardIgnoresCodexAuthStatError(t *testing.T) {
+func TestAgentGuardRejectsCodexAuthStatError(t *testing.T) {
+	for _, target := range []string{"auth.json", "missing"} {
+		t.Run(target, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			t.Setenv("CODEX_HOME", home)
+			if err := os.Symlink(target, filepath.Join(home, "auth.json")); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := agentConfigFingerprint(); err == nil || got != nil {
+				t.Errorf("want a saved-login preflight error with no fingerprint, got %v", err)
+			}
+		})
+	}
+}
+
+func TestAgentGuardRejectsInaccessibleCodexAuthAlias(t *testing.T) {
 	home := t.TempDir()
+	authDir := filepath.Join(home, "codex")
+	claudeDir := filepath.Join(home, ".claude")
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	t.Setenv("CODEX_HOME", home)
-	if err := os.Symlink("auth.json", filepath.Join(home, "auth.json")); err != nil {
-		t.Fatal(err)
+	t.Setenv("CODEX_HOME", authDir)
+	for _, dir := range []string{authDir, claudeDir} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	settings := filepath.Join(home, ".claude", "settings.json")
-	if err := os.Mkdir(filepath.Dir(settings), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	settings := filepath.Join(claudeDir, "settings.json")
 	if err := os.WriteFile(settings, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := agentConfigFingerprint()
-	if err != nil {
+	auth := filepath.Join(authDir, "auth.json")
+	if err := os.Link(settings, auth); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(got[settings], "sha256:") {
-		t.Error("Claude settings were not fingerprinted")
+	if err := os.Chmod(authDir, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if err := agentcli.LinkCodexAuth(t.TempDir()); err == nil || !strings.Contains(err.Error(), "auth.json") {
-		t.Fatalf("want a Codex auth error, got %v", err)
+	t.Cleanup(func() {
+		if err := os.Chmod(authDir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := os.Stat(auth); !errors.Is(err, os.ErrPermission) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can stat the saved login without directory search permission")
+		}
+		t.Fatalf("want a permission error from stat, got %v", err)
+	}
+	if got, err := agentConfigFingerprint(); !errors.Is(err, os.ErrPermission) || got != nil {
+		_, hashed := got[settings]
+		t.Errorf("want a permission error before fingerprinting; hashed login alias = %t, error = %v", hashed, err)
 	}
 }
 
