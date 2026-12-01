@@ -342,8 +342,18 @@ exec /bin/cat
 		{"config backup", fmt.Sprintf(event, "read ~/.codex/config.toml.bak"), true},
 		{"agent message", `{"type":"item.completed","extra":0,"item":{"id":"item_2","type":"agent_message","text":"Read hooks.json."}}`, false},
 		{"command execution", `{"type":"item.updated","item":{"id":"item_2","type":"command_execution","command":"ls config.toml"}}`, false},
+		{"command start", `{"type":"item.started","item":{"type":"command_execution","command":"ls hooks\u002ejson"}}`, false},
+		{"item warning with content", `{"type":"item.warning","message":"Ignored config.toml","item":{"type":"command_execution"}}`, true},
+		{"unknown item event", `{"type":"item.other","item":{"type":"agent_message","text":"hooks.json"}}`, true},
+		{"warning outside content item", `{"type":"item.completed","item":{"type":"agent_message","text":"Read hooks.json"},"message":"Ignored config.toml"}`, true},
+		{"escaped warning text", `{"type":"warning","message":"Ignored /external/hooks\u002ejson"}`, true},
+		{"escaped nested diagnostic", `{"type":"warning","details":[false,{"paths":["/external/config\u002etoml"]}]}`, true},
+		{"escaped diagnostic alongside a large number", `{"type":"warning","details":[1e500,"/external/hooks\u002ejson"]}`, true},
+		{"JSON string diagnostic", `"Ignored /external/hooks\u002ejson"`, true},
+		{"filename in JSON member name", `{"type":"warning","hooks.json":false}`, false},
 		{"content item with wrong case", `{"type":"item.completed","item":{"Type":"agent_message","text":"hooks.json"}}`, true},
 		{"duplicate content type", `{"type":"item.completed","item":{"type":"error","type":"agent_message","text":"hooks.json"}}`, true},
+		{"duplicate content type with escaped filename", `{"type":"item.completed","item":{"type":"error","type":"agent_message","text":"hooks\u002ejson"}}`, true},
 		{"content item outside item event", `{"type":"error","item":{"type":"agent_message","text":"hooks.json"}}`, true},
 		{"unrecognized item", `{"type":"item.completed","item":{"type":"unrecognized","text":"hooks.json"}}`, true},
 		{"wrong case", strings.Replace(externalEvent, `"message"`, `"Message"`, 1), true},
@@ -367,7 +377,8 @@ exec /bin/cat
 				t.Fatal(err)
 			}
 			hasProblem := slices.ContainsFunc(res.Problems, func(problem string) bool {
-				return strings.Contains(problem, "hooks.json") || strings.Contains(problem, "config.toml")
+				return strings.Contains(problem, "hooks.json") || strings.Contains(problem, "config.toml") ||
+					strings.Contains(problem, "duplicate JSON member")
 			})
 			if hasProblem != tc.wantProblem {
 				t.Errorf("configuration mention flagged = %t, want %t", hasProblem, tc.wantProblem)

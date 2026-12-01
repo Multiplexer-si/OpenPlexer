@@ -2,8 +2,9 @@ package agentcli
 
 import (
 	"bufio"
-	"bytes"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -27,37 +28,62 @@ func CodexArgs(project, state, model string, hooks []string) []string {
 	return append(args, hooks...)
 }
 
-// CheckCodexHookSources rejects mentions of hook or config files outside content events.
+// Ignore numeric values without converting them to float64.
+var ignoreCodexJSONNumbers = jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ *float64) error {
+	_, err := dec.ReadToken()
+	return err
+}))
+
+// CheckCodexHookSources rejects mentions of hook or config files outside content items.
 func CheckCodexHookSources(output io.Reader) error {
 	lines := bufio.NewScanner(output)
 	lines.Buffer(nil, 16<<20)
 	for lines.Scan() {
 		line := lines.Bytes()
-		var name string
-		switch {
-		case bytes.Contains(line, []byte("hooks.json")):
-			name = "hooks.json"
-		case bytes.Contains(line, []byte("config.toml")):
-			name = "config.toml"
-		default:
-			continue
-		}
-		var event struct {
-			Type string `json:"type"`
-			Item struct {
-				Type string `json:"type"`
-			} `json:"item"`
-		}
-		if jsonv2.Unmarshal(line, &event) == nil && strings.HasPrefix(event.Type, "item.") {
-			switch event.Item.Type {
-			case "agent_message", "command_execution":
-				continue
+		var value any
+		if err := jsonv2.Unmarshal(line, &value, ignoreCodexJSONNumbers); err != nil {
+			if errors.Is(err, jsontext.ErrDuplicateName) {
+				return errors.New("check Codex hook diagnostics: duplicate JSON member")
+			}
+			value = string(line)
+		} else if event, ok := value.(map[string]any); ok {
+			switch event["type"] {
+			case "item.started", "item.updated", "item.completed":
+				item, _ := event["item"].(map[string]any)
+				switch item["type"] {
+				case "agent_message", "command_execution":
+					delete(event, "item")
+				}
 			}
 		}
-		return fmt.Errorf("Codex output mentioned %s", name)
+		for _, name := range []string{"hooks.json", "config.toml"} {
+			if codexOutputMentions(value, name) {
+				return fmt.Errorf("Codex output mentioned %s", name)
+			}
+		}
 	}
 	if err := lines.Err(); err != nil {
 		return fmt.Errorf("check Codex hook diagnostics: %w", err)
 	}
 	return nil
+}
+
+func codexOutputMentions(value any, name string) bool {
+	switch value := value.(type) {
+	case string:
+		return strings.Contains(value, name)
+	case []any:
+		for _, child := range value {
+			if codexOutputMentions(child, name) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, child := range value {
+			if codexOutputMentions(child, name) {
+				return true
+			}
+		}
+	}
+	return false
 }
