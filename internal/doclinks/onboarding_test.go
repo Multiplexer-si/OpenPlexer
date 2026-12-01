@@ -138,7 +138,8 @@ func TestOnboardingCloudflareGuide(t *testing.T) {
 		}},
 		{"audit-denial", "7. Export and verify the audit log", []string{
 			"Run `openplexer daemon` from the joined checkout or keep the [login service](onboarding.md#developer-run-the-login-service) running",
-			"`jq` prints `false` and exits 1",
+			"Before the export contains a denial for the example member, `jq` prints `false` and exits 1.",
+			"Export again after the denial reaches the hub. The `jq` check then prints `true`.",
 		}},
 		{"hostname", "2. Choose the Worker name and hostname", []string{
 			"keep `HUB_HOSTNAME = \"hub.example.com\"` for the first deploy",
@@ -190,6 +191,42 @@ func TestOnboardingCloudflareWorkerName(t *testing.T) {
 	}
 	if out, err := cmd.Output(); err != nil || string(out) != "name = \"test-worker\"\n" {
 		t.Errorf("Worker name check should print only the configured name: %v", err)
+	}
+}
+
+func TestOnboardingCloudflareAuditDenialFilter(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("the Cloudflare example requires jq")
+	}
+	script := shExample(t, "cloudflare.md", "7. Export and verify the audit log")
+	filter := script[strings.LastIndex(script, "\n")+1:]
+	if !strings.HasPrefix(filter, "jq ") {
+		t.Fatal("the audit example must end with the jq denial check")
+	}
+	t.Setenv("HOME", t.TempDir())
+	for _, check := range []struct {
+		name, export, stdout string
+		exit                 int
+	}{
+		{"empty", `{"entries":[]}`, "false\n", 1},
+		{"unrelated-entries", `{"entries":[
+			{"action":"event.policy-denied","actor_member_id":"mem-ben"},
+			{"action":"invite.redeemed","actor_member_id":"mem-ana"}
+		]}`, "false\n", 1},
+		{"matching-denial", `{"entries":[{"action":"event.policy-denied","actor_member_id":"mem-ana"}]}`, "true\n", 0},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			audit := t.TempDir()
+			if err := os.WriteFile(filepath.Join(audit, "export.json"), []byte(check.export), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("audit", audit)
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", filter)
+			out, err := cmd.Output()
+			if exit := cmd.ProcessState.ExitCode(); string(out) != check.stdout || exit != check.exit {
+				t.Errorf("documented jq check printed %q with exit %d, want %q with exit %d (%v)", out, exit, check.stdout, check.exit, err)
+			}
+		})
 	}
 }
 
