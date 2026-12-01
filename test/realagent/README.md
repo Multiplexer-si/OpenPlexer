@@ -32,7 +32,7 @@ If you select Codex, the harness checks its sign-in before starting any scenario
 
 `go run ./test/realagent trust` checks the Codex trust step of an installed hook and prints a report. It makes no model call, so it costs nothing. [The Codex trust step](#the-codex-trust-step) describes it.
 
-`make check` runs the unit tests of the harness: the judge, the audit reader, the TOML rendering of the hook file, the offline wrapper, the guard, the policy signing, and the output parsers. It never starts an agent, so CI never spends tokens.
+`make check` runs the unit tests of the harness: the judge, the audit reader, the TOML rendering of the hook file, the offline wrapper, the guard, the policy signing, and the output parsers. The Codex canary is off by default.
 
 ## What each run does
 
@@ -158,19 +158,27 @@ Before and after each run, the harness takes the SHA-256 of every file, and the 
 
 - `~/.claude/.credentials.json`, `~/.claude/settings.json`, `~/.claude/settings.local.json`, and `~/.claude/hooks/`, or the same names in `$CLAUDE_CONFIG_DIR`
 
-On macOS, Claude Code keeps its sign-in in the Keychain and uses `.credentials.json` only when the Keychain is not there. The guard does not read the Keychain. The harness never writes these paths. The guard skips the saved Codex login even if it resolves to a file in a guarded Claude path.
+On macOS, Claude Code keeps its sign-in in the Keychain and uses `.credentials.json` only when the Keychain is not there. The guard does not read the Keychain. The harness never writes these paths. The guard fails if the saved Codex login resolves to a file at a guarded Claude path.
 
-Codex CLI 0.172.0 still reads `$CODEX_HOME/hooks.json` with `--ignore-user-config`. Both harnesses start sessions with a new Codex home inside the run directory. The only link to your Codex home is `auth.json`, which points to `$CODEX_HOME/auth.json` if you set `CODEX_HOME`, or `~/.codex/auth.json` otherwise. Codex may refresh the saved token through this link. The harness checks file metadata and leaves the contents to Codex.
+Codex CLI 0.172.0 still reads `$CODEX_HOME/hooks.json` with `--ignore-user-config`. Isolation rests on an empty run-local Codex home. Both harnesses check that the home is empty before linking `auth.json`. The link points to `$CODEX_HOME/auth.json` if you set `CODEX_HOME`, or `~/.codex/auth.json` otherwise. Codex may refresh the saved token through this link. The harness checks file metadata and leaves the contents to Codex.
 
 The harness leaves the caller's Codex configuration out of the guard. The sign-in, version, trust, and session commands all use run-local Codex homes.
 
-Both harnesses fail if a Codex JSON error or warning names a path outside the run directory ending in `hooks.json` or `config.toml`, even if Codex exits 0. To check one live session, sign in to Codex and run this from a plain terminal.
+Both harnesses fail on any mention of `hooks.json` or `config.toml` in Codex session output, including plain text. JSON item events for agent messages and command execution are exempt.
+
+To run the canary, put Codex CLI 0.172.0 on `PATH` and run this from the repository root. The test uses a fake caller home and an unreachable model endpoint. It needs no sign-in.
+
+```sh
+OPENPLEXER_CODEX_CANARY=1 go test -count=1 ./test/realagent -run '^TestCodexHookIsolationCanary$'
+```
+
+To check one live session, sign in to Codex and run this from a plain terminal.
 
 ```sh
 go run ./test/realagent run -agent codex -scenario deny_write
 ```
 
-Look for `PASS codex/deny_write` and `reasonReached=true`. In the output directory printed by the command, check `codex/deny_write/agent.stdout` for errors or warnings naming either file outside the run directory. The multi-agent harness keeps the same events in `dev-b/deny.log`.
+Look for `PASS codex/deny_write` and `reasonReached=true`. The output directory holds `codex/deny_write/agent.stdout` and `agent.stderr`. The multi-agent harness saves both streams in `dev-b/deny.log`.
 
 The lists below come from a trace of the files that changed under `~/.claude`, `~/.claude.json`, `~/.config`, `~/.codex`, and `/tmp/claude-<uid>` during the stub runs of 2026-11-17, and from a list of the files under `~/.codex` that changed during the runs of 2026-11-18.
 
