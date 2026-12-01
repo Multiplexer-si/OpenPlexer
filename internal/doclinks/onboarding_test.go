@@ -150,7 +150,9 @@ func TestOnboardingCloudflareGuide(t *testing.T) {
 			"Add `workers_dev` and `preview_urls` above `[vars]`",
 		}},
 		{"worker-name", "3. Set secrets and deploy", []string{
-			"Wrangler asks for confirmation before creating a new Worker",
+			"Before you set secrets or deploy, print the Worker name from `wrangler.toml`. Check that it matches the name you chose in step 2.",
+			"If the Worker does not exist, the first `secret put` creates it with the configured name. " +
+				"With input redirected from the file, Wrangler proceeds without asking you to confirm.",
 		}},
 		{"bootstrap-confirmation", "4. Create the lead accounts and project", []string{
 			"Wrangler asks for confirmation before deleting the bootstrap secret",

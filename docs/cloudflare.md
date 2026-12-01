@@ -64,13 +64,13 @@ hub='https://<your-hub-hostname>'
 
 ## 3. Set secrets and deploy
 
-Print the Worker name from `wrangler.toml` and check that it matches the name you chose in step 2.
+Before you set secrets or deploy, print the Worker name from `wrangler.toml`. Check that it matches the name you chose in step 2.
 
 ```sh
 awk '/^\[/ { exit } /^name[[:space:]]*=/ { print }' wrangler.toml
 ```
 
-Run these commands once for a new Worker. They generate the secrets into private files outside the checkout and give Wrangler the values on standard input. The first `secret put` can create a new Worker with the configured name. Wrangler asks for confirmation before creating a new Worker.
+Run these commands once for a new Worker. They generate the secrets into private files outside the checkout and give Wrangler the values on standard input. If the Worker does not exist, the first `secret put` creates it with the configured name. With input redirected from the file, Wrangler proceeds without asking you to confirm.
 
 ```sh
 umask 077
