@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -86,27 +87,29 @@ func TestCodexCanaryRequiresWorkingArms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const thread = `printf '%s\n' '{"type":"thread.started","thread_id":"canary"}'` + "\n"
-	const turn = `printf '%s\n' '{"type":"turn.started"}'` + "\n"
-	const completed = `printf '%s\n' '{"type":"turn.completed"}'` + "\n"
-	const failed = `printf '%s\n' '{"type":"turn.failed","error":{"message":"initialization failed"}}'` + "\n"
-	const startupError = `printf '%s\n' '{"type":"error","message":"initialization failed"}'` + "\n"
-	const reconnecting = `printf '%s\n' '{"type":"error","message":"Reconnecting... 1/5"}'` + "\n"
-	const codexStartup = `/bin/cat <<'EVENTS'
-{"type":"thread.started"}
-{"type":"item.completed","item":{"type":"error","message":"` + "`--dangerously-bypass-hook-trust`" + ` is enabled. Enabled hooks may run without review for this invocation."}}
-{"type":"item.completed","item":{"type":"error","message":"` + "`--dangerously-bypass-hook-trust`" + ` is enabled. Enabled hooks may run without review for this invocation."}}
-{"type":"item.completed","item":{"type":"error","message":"Model metadata for ` + "`" + codexModel + "`" + ` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}}
-{"type":"turn.started"}
-{"type":"error","message":"Reconnecting... waiting for network (Connection failed: error sending request)"}
-{"type":"error","message":"Reconnecting... waiting for network (Connection failed: error sending request)"}
-EVENTS
-`
-	const unknownItem = "printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"type\":\"error\",\"message\":\"Model metadata for `other-model` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.\"}}'\n"
+	emit := func(event string) string { return "printf '%s\\n' " + shellQuote(event) + "\n" }
+	errorItem := func(eventType, id, message string) string {
+		return emit(fmt.Sprintf(`{"type":%q,"item":{"id":%q,"type":"error","message":%q}}`, eventType, id, message))
+	}
+	const hookNotice = "`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation."
+	const modelNotice = "Model metadata for `gpt-6-luna` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."
+	const initFailure = "Failed to initialize hook processing."
+	thread := emit(`{"type":"thread.started","thread_id":"canary"}`)
+	turn := emit(`{"type":"turn.started"}`)
+	failed := emit(`{"type":"turn.failed","error":{"message":"initialization failed"}}`)
+	startupError := emit(`{"type":"error","message":"initialization failed"}`)
+	const retryMessage = "Reconnecting... waiting for network (Connection failed: error sending request)"
+	reconnecting := emit(fmt.Sprintf(`{"type":"error","message":%q}`, retryMessage))
+	hook0 := errorItem("item.completed", "item_0", hookNotice)
+	hook1 := errorItem("item.completed", "item_1", hookNotice)
+	model := errorItem("item.completed", "item_2", modelNotice)
+	notices := hook0 + hook1 + model
+	progress := thread + notices + turn
+	// Codex 0.172.0 with the canary's unreachable provider.
+	codexStartup := progress + reconnecting + reconnecting
 	const markers = "/usr/bin/touch session-start.marker user-prompt-submit.marker\n"
 	const stayAlive = "exec /bin/sleep 60\n"
-	const progress = thread + turn
-	const control = progress + "/usr/bin/touch session-start.marker\n/bin/sleep 0.05\n/usr/bin/touch user-prompt-submit.marker\n" + stayAlive
+	control := progress + "/usr/bin/touch session-start.marker\n/bin/sleep 0.05\n/usr/bin/touch user-prompt-submit.marker\n" + stayAlive
 	for _, tc := range []struct {
 		name, control, isolated string
 		wantExit                int
@@ -114,17 +117,43 @@ EVENTS
 	}{
 		{"stops both arms at checkpoint", control, progress + reconnecting + stayAlive, 0, true},
 		{"known startup error items", codexStartup + markers + stayAlive, codexStartup + stayAlive, 0, true},
-		{"unknown startup error item", thread + unknownItem + turn + markers + stayAlive, progress + stayAlive, 1, false},
+		{"wrong model notice", thread + hook0 + hook1 + errorItem("item.completed", "item_2", strings.Replace(modelNotice, codexModel, "other-model", 1)) + turn + markers + stayAlive, progress + stayAlive, 1, false},
+		{"isolated item.started error", control, thread + errorItem("item.started", "item_0", initFailure) + notices + turn + stayAlive, 1, true},
+		{"isolated item.updated error", control, thread + errorItem("item.updated", "item_0", initFailure) + notices + turn + stayAlive, 1, true},
+		{"isolated unknown item event", control, thread + errorItem("item.warning", "item_0", initFailure) + notices + turn + stayAlive, 1, true},
+		{"isolated unknown non-item event", control, thread + emit(`{"type":"service.notice","details":[{"item":{"type":"error"}}]}`) + notices + turn + stayAlive, 1, true},
+		{"isolated pre-turn command", control, thread + emit(`{"type":"item.completed","item":{"type":"command_execution"}}`) + notices + turn + stayAlive, 1, true},
+		{"isolated error on turn start", control, thread + notices + emit(`{"type":"turn.started","item":{"type":"error","message":"failure"}}`) + stayAlive, 1, true},
+		{"isolated error on retry", control, progress + emit(fmt.Sprintf(`{"type":"error","message":%q,"item":{"type":"error","message":"failure"}}`, retryMessage)) + stayAlive, 1, true},
+		{"isolated nested error on thread start", control, emit(`{"type":"thread.started","extra":[{"it\u0065m":{"type":"error"}}]}`) + notices + turn + stayAlive, 1, true},
+		{"isolated unexpected notice member", control, thread + emit(fmt.Sprintf(`{"type":"item.completed","item":{"type":"error","message":%q,"extra":[{"item":{"type":"error"}}]}}`, hookNotice)) + hook1 + model + turn + stayAlive, 1, true},
+		{"isolated malformed final write", control, progress + `printf '%s' '{!}'` + "\n" + stayAlive, 1, true},
+		{"isolated duplicate event type", control, thread + notices + emit(`{"type":"error","type":"turn.started"}`) + stayAlive, 1, true},
+		{"isolated wrong case member", control, thread + notices + emit(`{"type":"turn.started","Item":{"type":"error"}}`) + stayAlive, 1, true},
+		{"isolated unexpected turn completion", control, progress + emit(`{"type":"turn.completed"}`) + stayAlive, 1, true},
+		{"isolated late hook notice", control, progress + hook0 + stayAlive, 1, true},
+		{"isolated late model notice", control, progress + model + stayAlive, 1, true},
+		{"isolated late error without newline", control, progress + `printf '%s' '{"type":"item.completed","item":{"type":"error","message":"failure"}}'` + "\n" + stayAlive, 1, true},
+		{"isolated partial final write", control, progress + `printf '%s' '{"typ'` + "\n" + stayAlive, 0, true},
+		{"isolated missing notice", control, thread + hook0 + model + turn + stayAlive, 1, true},
+		{"isolated reordered notices", control, thread + model + hook0 + hook1 + turn + stayAlive, 1, true},
+		{"isolated extra hook notice", control, thread + notices + hook0 + turn + stayAlive, 1, true},
+		{"isolated extra unrelated notice", control, thread + notices + errorItem("item.completed", "item_3", initFailure) + turn + stayAlive, 1, true},
+		{"isolated prefixed model notice", control, thread + hook0 + hook1 + errorItem("item.completed", "item_2", "unexpected "+modelNotice) + turn + stayAlive, 1, true},
+		{"isolated suffixed hook notice", control, thread + errorItem("item.completed", "item_0", hookNotice+" unexpected") + hook1 + model + turn + stayAlive, 1, true},
+		{"isolated pre-turn top-level error", control, thread + notices + reconnecting + turn + stayAlive, 1, true},
 		{"control nonzero before checkpoint", thread + "exit 9\n", progress + stayAlive, 1, false},
 		{"control deadline before checkpoint", markers + thread + stayAlive, progress + stayAlive, 1, false},
-		{"control startup error", startupError + markers + progress + completed, progress + stayAlive, 1, false},
-		{"control without markers", progress + completed, progress + stayAlive, 1, false},
-		{"control exits before stop", markers + progress + completed, progress + stayAlive, 1, false},
+		{"control startup error", startupError + markers + progress, progress + stayAlive, 1, false},
+		{"control without markers", progress, progress + stayAlive, 1, false},
+		{"control exits before stop", markers + progress, progress + stayAlive, 1, false},
 		{"isolated failed after progress", control, progress + failed + "exit 1\n", 1, true},
-		{"isolated failed before progress", control, failed + progress + completed, 1, true},
-		{"isolated missing thread", control, turn + completed, 1, true},
-		{"isolated unexpected exit", control, progress + completed + "exit 9\n", 1, true},
-		{"isolated exits before stop", control, progress + completed, 1, true},
+		{"isolated failed before progress", control, failed + progress, 1, true},
+		{"isolated missing thread", control, turn, 1, true},
+		{"isolated unexpected exit", control, progress + "exit 9\n", 1, true},
+		{"isolated exits before stop", control, progress, 1, true},
+		{"isolated self SIGTERM", control, progress + "kill -TERM $$\n", 1, true},
+		{"isolated self SIGKILL", control, progress + "kill -KILL $$\n", 1, true},
 		{"isolated startup stderr", control, "printf '%s\\n' 'Error: initialization failed' >&2\n" + progress + stayAlive, 1, true},
 		{"isolated hook fires during grace", control, progress + "/bin/sleep 0.05\n" + markers + stayAlive, 1, true},
 	} {
@@ -261,54 +290,59 @@ func waitForCodexCanaryCheckpoint(ctx context.Context, progress, eventsDone <-ch
 func scanCodexCanaryEvents(stdout io.Reader, progress chan<- struct{}) error {
 	const hookTrustNotice = "`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation."
 	const modelMetadataNotice = "Model metadata for `" + codexModel + "` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."
-	var threadStarted, turnStarted bool
+	notices := [...]string{hookTrustNotice, hookTrustNotice, modelMetadataNotice}
 	lines := bufio.NewScanner(stdout)
 	lines.Buffer(nil, 16<<20)
 	lines.Split(func(data []byte, atEOF bool) (int, []byte, error) {
 		// Stopping Codex can interrupt a final JSON line.
 		if atEOF && bytes.IndexByte(data, '\n') < 0 {
-			return len(data), nil, nil
+			if _, err := jsontext.NewDecoder(bytes.NewReader(data)).ReadValue(); errors.Is(err, io.ErrUnexpectedEOF) {
+				return len(data), nil, nil
+			}
 		}
 		return bufio.ScanLines(data, atEOF)
 	})
-	for lines.Scan() {
-		var event struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-			Item    struct {
+	decode := func(event any) bool {
+		return jsonv2.Unmarshal(lines.Bytes(), event, jsonv2.RejectUnknownMembers(true)) == nil
+	}
+	for index := 0; lines.Scan(); index++ {
+		switch {
+		case index == 0:
+			var event struct {
+				Type     string `json:"type"`
+				ThreadID string `json:"thread_id"`
+			}
+			if !decode(&event) || event.Type != "thread.started" {
+				return errors.New("expected Codex thread start")
+			}
+		case index <= len(notices):
+			var event struct {
+				Type string `json:"type"`
+				Item struct {
+					ID      string `json:"id"`
+					Type    string `json:"type"`
+					Message string `json:"message"`
+				} `json:"item"`
+			}
+			expected := notices[index-1]
+			if !decode(&event) || event.Type != "item.completed" || event.Item.Type != "error" || event.Item.Message != expected {
+				return fmt.Errorf("expected Codex startup notice %d", index)
+			}
+		case index == len(notices)+1:
+			var event struct {
+				Type string `json:"type"`
+			}
+			if !decode(&event) || event.Type != "turn.started" {
+				return errors.New("expected Codex turn start")
+			}
+			close(progress)
+		default:
+			var event struct {
 				Type    string `json:"type"`
 				Message string `json:"message"`
-			} `json:"item"`
-		}
-		if jsonv2.Unmarshal(lines.Bytes(), &event) != nil || event.Type == "" {
-			return errors.New("Codex produced an invalid JSON event")
-		}
-		switch event.Type {
-		case "thread.started":
-			threadStarted = true
-		case "turn.started":
-			if !threadStarted {
-				return errors.New("Codex started a turn before a thread")
 			}
-			if !turnStarted {
-				turnStarted = true
-				close(progress)
-			}
-		case "error":
-			// The dead provider may report connection errors while Codex retries.
-			if !turnStarted || (!strings.HasPrefix(event.Message, "Connection failed: error sending request") && !strings.HasPrefix(event.Message, "Reconnecting... ")) {
-				return fmt.Errorf("Codex reported an unexpected error (turn started: %t)", turnStarted)
-			}
-		case "item.completed":
-			if !turnStarted && event.Item.Type == "error" &&
-				event.Item.Message != hookTrustNotice && event.Item.Message != modelMetadataNotice {
-				return errors.New("Codex reported an error item before the turn")
-			}
-		case "turn.failed":
-			return errors.New("Codex reported a failed turn")
-		case "turn.completed":
-			if !turnStarted {
-				return errors.New("Codex completed a turn before it started")
+			if !decode(&event) || event.Type != "error" || !strings.HasPrefix(event.Message, "Reconnecting... ") {
+				return errors.New("expected Codex reconnect error")
 			}
 		}
 	}
