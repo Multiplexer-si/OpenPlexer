@@ -8,7 +8,7 @@ Use a Cloudflare account with permission to deploy Workers and create Durable Ob
 
 Workers Free allows 100,000 Worker requests per day and 10 ms of CPU per Worker request. It also allows 100,000 Durable Object requests per day. Requests over the free limits fail without overage charges. Use Workers Paid for a team that keeps daemons connected all day. Each connected daemon causes about one Durable Object poll per second, or about 86,400 requests per day. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) [Durable Object pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)
 
-On macOS or Linux, install Git, Go 1.27 or later, make, Node 24, npm 11, curl, OpenSSL, and jq. Use the same checkout for the Worker and the three OpenPlexer binaries. Follow [Build the binaries](onboarding.md#build-the-binaries) first.
+On macOS or Linux, install Git, Go 1.27 or later, make, curl, OpenSSL, and jq. Install Node 24 and npm 11, the versions used in CI. Follow [Build the binaries](onboarding.md#build-the-binaries) to check out `c0ea123` and build the three OpenPlexer binaries. Deploy the Worker from the same checkout.
 
 ```sh
 cd "$HOME/openplexer-source/apps/hub-cloudflare"
@@ -25,9 +25,9 @@ export CLOUDFLARE_ACCOUNT_ID='<your-account-id>'
 
 ## 2. Choose the Worker name and hostname
 
-Choose a new Worker name for each team. Edit `wrangler.toml` in the current directory. Keep the bindings and migrations from the checkout. Keep `DEV_MODE` empty.
+Choose a new Worker name for each team. Edit `wrangler.toml` in the current directory. Add `workers_dev` and `preview_urls` above `[vars]`. Keep the bindings and migrations from the checkout. Keep `DEV_MODE` empty.
 
-For `workers.dev`, open **Workers & Pages** in the Cloudflare dashboard for your account. Find the account's label under **Your subdomain**, or register a subdomain there. Use the Worker name and the account subdomain in `HUB_HOSTNAME`. Replace each angle-bracket placeholder in this example. If you need to look up the subdomain after deploying, leave the example hostname for now. The first `npm run deploy` in step 3 prints `https://<name>.<subdomain>.workers.dev`. [Cloudflare workers.dev setup](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
+For `workers.dev`, open **Workers & Pages** in the Cloudflare dashboard for your account. Find the account's label under **Your subdomain**, or register a subdomain there. Replace the Worker name and team ID in this example. If you know the subdomain, set `HUB_HOSTNAME` as shown below. If you need to look up the subdomain after deploying, keep `HUB_HOSTNAME = "hub.example.com"` for the first deploy. The first `npm run deploy` in step 3 prints `https://<name>.<subdomain>.workers.dev`. [Cloudflare workers.dev setup](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
 
 ```toml
 name = "<your-worker-name>"
@@ -64,7 +64,13 @@ hub='https://<your-hub-hostname>'
 
 ## 3. Set secrets and deploy
 
-Run these commands once for a new Worker. They generate the secrets into private files outside the checkout and give Wrangler the values on standard input. The first `secret put` can create a new Worker with the configured name. Check the name before continuing.
+Before you set secrets or deploy, print the Worker name from `wrangler.toml`. Check that it matches the name you chose in step 2.
+
+```sh
+awk '/^\[/ { exit } /^name[[:space:]]*=/ { print }' wrangler.toml
+```
+
+Run these commands once for a new Worker. They generate the secrets into private files outside the checkout and give Wrangler the values on standard input. If the Worker does not exist, the first `secret put` creates it with the configured name. With input redirected from the file, Wrangler proceeds without asking you to confirm.
 
 ```sh
 umask 077
@@ -76,7 +82,7 @@ npx wrangler secret put WRAP_KEY_V1 < "$credentials/wrap-key-v1" &&
 npm run deploy
 ```
 
-If you left `HUB_HOSTNAME` at the example value, copy the hostname from the URL printed by `npm run deploy` into `HUB_HOSTNAME`. Run `npm run deploy` again. Set `hub` to the full HTTPS URL.
+If `HUB_HOSTNAME` is still `hub.example.com`, replace it with the hostname from the URL printed by the first `npm run deploy`. Run `npm run deploy` again. Set `hub` to the full HTTPS URL.
 
 Check the deployment.
 
@@ -116,6 +122,8 @@ If issuance was interrupted and the token was lost, check the roster from the fi
 
 Give the second lead their token through a private channel. Keep the lead credentials separately so either person can administer the team. Use the second lead's token before removing the bootstrap secret.
 
+Wrangler asks for confirmation before deleting the bootstrap secret.
+
 ```sh
 openplexer-hub export --hub "$hub" --token-file "$second_lead_token" \
   --out "$credentials/second-lead-check" &&
@@ -153,7 +161,15 @@ Use **Room** to replay events or follow live updates, including denials. Use **A
 
 ## 6. Connect each developer and their agent
 
-Follow [Team onboarding](onboarding.md#lead-prepare-the-signed-policy) to send a private invite and publish the developer's grant after redemption. Skip the disposable hub setup. In the onboarding lead commands, set `origin="$hub"` and use the `lead_token` from step 4. After publishing, keep the latest unsigned version as `"$credentials/policy.json"` for rotation or recovery.
+In the operator shell, follow [Set the lead variables](onboarding.md#set-the-lead-variables) to create `lab` and set `project`, `member`, and `repo`. Use the project and repo from step 4 and a fresh member ID. Then set `origin="$hub"` and keep the `lead_token` from step 4.
+
+Define the [Worker `hub_admin` helper](onboarding.md#define-the-worker-lead-helper). Skip the local hub setup and [Sign the first bundle](onboarding.md#sign-the-first-bundle). Step 5 already published version 1. Continue at [Lead: issue a private invite](onboarding.md#lead-issue-a-private-invite) and follow the join, grant, and hook steps.
+
+After publishing the developer's grant, save the latest unsigned draft for rotation or recovery. For the example version 2, run this in the operator shell.
+
+```sh
+cp "$lab/policy-v2.json" "$credentials/policy.json"
+```
 
 For manual recovery, create a replacement credential for a free member ID. If that member already has a credential, remove it first and decide which policy grants to keep. Save the replacement in a fresh private file.
 
@@ -168,6 +184,8 @@ Send the credential privately. Send the project and member IDs, origin, and curr
 
 ## 7. Export and verify the audit log
 
+Run `openplexer daemon` from the joined checkout or keep the [login service](onboarding.md#developer-run-the-login-service) running so the denial from the hook can reach the hub.
+
 Run this in the operator shell. Use a new output directory for each export.
 
 ```sh
@@ -178,7 +196,7 @@ openplexer-verify --export "$audit/export.json" --jwks "$audit/jwks.json" \
 jq -e 'any(.entries[]; .action == "event.policy-denied" and .actor_member_id == "mem-ana")' "$audit/export.json"
 ```
 
-The verifier reports a consistent chain from genesis, with completeness through the checkpoint count. The `jq` check prints `true` once the developer's denial reaches the hub.
+The verifier reports a consistent chain from genesis, with completeness through the checkpoint count. Before the export contains a denial for the example member, `jq` prints `false` and exits 1. Export again after the denial reaches the hub. The `jq` check then prints `true`.
 
 Export and verify daily and before upgrades or key changes. Keep each export, its checkpoint, and the trusted audit JWKS off the hub. Give reviewers the audit JWKS over a trusted channel. An audit export preserves the evidence through its checkpoint. It contains no SQLite state for restoring the team. [Audit logs](audit.md)
 

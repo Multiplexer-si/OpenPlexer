@@ -28,21 +28,25 @@ func TestOnboardingEntryPoints(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			guide, err := os.ReadFile(filepath.Join(moduleRoot, filepath.Dir(page.path), page.guide))
+			if err != nil {
+				t.Fatal(err)
+			}
+			anchors := headingAnchors(string(guide))
+			found := false
 			for _, match := range link.FindAllStringSubmatch(string(data), -1) {
 				file, anchor, _ := strings.Cut(match[1], "#")
 				if file != page.guide {
 					continue
 				}
-				guide, err := os.ReadFile(filepath.Join(moduleRoot, filepath.Dir(page.path), file))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if anchor != "" && !headingAnchors(string(guide))[anchor] {
+				found = true
+				if anchor != "" && !anchors[anchor] {
 					t.Errorf("onboarding guide has no anchor %q", anchor)
 				}
-				return
 			}
-			t.Error("missing a link to the team onboarding guide")
+			if !found {
+				t.Error("missing a link to the team onboarding guide")
+			}
 		})
 	}
 }
@@ -83,7 +87,7 @@ func TestOnboardingCloudflareRedeployGuidance(t *testing.T) {
 }
 
 func TestOnboardingSourcePin(t *testing.T) {
-	const want = "4cfa77f08fd10bb7b3d6a977217a50d19a4cbc21"
+	const want = "c0ea123889947069e0288496728409d3ef0459a7"
 	script := shExample(t, "onboarding.md", "Build the binaries")
 	_, checkout, found := strings.Cut(script, "\n  git checkout --detach ")
 	pin, _, end := strings.Cut(checkout, " &&\n")
@@ -92,6 +96,10 @@ func TestOnboardingSourcePin(t *testing.T) {
 	}
 	if pin != want {
 		t.Errorf("source pin = %q, want %s", pin, want)
+	}
+	cloudflare := docSection(t, "cloudflare.md", "1. Get an account and build the binaries")
+	if !strings.Contains(cloudflare, "(onboarding.md#build-the-binaries) to check out `"+want[:7]+"`") {
+		t.Error("the Cloudflare build instructions must point to the same source pin")
 	}
 	t.Run("ancestor", func(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(moduleRoot, ".git")); os.IsNotExist(err) {
@@ -111,6 +119,115 @@ func TestOnboardingSourcePin(t *testing.T) {
 			t.Errorf("source pin %q must be an ancestor of HEAD: %v", pin, err)
 		}
 	})
+}
+
+func TestOnboardingCloudflareGuide(t *testing.T) {
+	for _, check := range []struct {
+		name, heading string
+		phrases       []string
+	}{
+		{"lead-setup", "6. Connect each developer and their agent", []string{
+			"(onboarding.md#set-the-lead-variables) to create `lab` and set `project`, `member`, and `repo`",
+			"set `origin=\"$hub\"` and keep the `lead_token` from step 4",
+			"Define the [Worker `hub_admin` helper](onboarding.md#define-the-worker-lead-helper)",
+			"Continue at [Lead: issue a private invite](onboarding.md#lead-issue-a-private-invite)",
+		}},
+		{"skip-first-bundle", "6. Connect each developer and their agent", []string{
+			"Skip the local hub setup and [Sign the first bundle](onboarding.md#sign-the-first-bundle)",
+			"Step 5 already published version 1",
+		}},
+		{"audit-denial", "7. Export and verify the audit log", []string{
+			"Run `openplexer daemon` from the joined checkout or keep the [login service](onboarding.md#developer-run-the-login-service) running",
+			"Before the export contains a denial for the example member, `jq` prints `false` and exits 1.",
+			"Export again after the denial reaches the hub. The `jq` check then prints `true`.",
+		}},
+		{"hostname", "2. Choose the Worker name and hostname", []string{
+			"keep `HUB_HOSTNAME = \"hub.example.com\"` for the first deploy",
+		}},
+		{"set-hostname", "3. Set secrets and deploy", []string{
+			"If `HUB_HOSTNAME` is still `hub.example.com`, replace it with the hostname from the URL printed by the first `npm run deploy`. Run `npm run deploy` again.",
+		}},
+		{"routing-settings", "2. Choose the Worker name and hostname", []string{
+			"Add `workers_dev` and `preview_urls` above `[vars]`",
+		}},
+		{"worker-name", "3. Set secrets and deploy", []string{
+			"Before you set secrets or deploy, print the Worker name from `wrangler.toml`. Check that it matches the name you chose in step 2.",
+			"If the Worker does not exist, the first `secret put` creates it with the configured name. " +
+				"With input redirected from the file, Wrangler proceeds without asking you to confirm.",
+		}},
+		{"bootstrap-confirmation", "4. Create the lead accounts and project", []string{
+			"Wrangler asks for confirmation before deleting the bootstrap secret",
+		}},
+		{"save-policy", "6. Connect each developer and their agent", []string{
+			`cp "$lab/policy-v2.json" "$credentials/policy.json"`,
+		}},
+		{"ci-versions", "1. Get an account and build the binaries", []string{
+			"Install Node 24 and npm 11, the versions used in CI",
+		}},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			section := docSection(t, "cloudflare.md", check.heading)
+			for _, phrase := range check.phrases {
+				if !strings.Contains(section, phrase) {
+					t.Errorf("Cloudflare guide section %q omits %q", check.heading, phrase)
+				}
+			}
+		})
+	}
+}
+
+func TestOnboardingCloudflareWorkerName(t *testing.T) {
+	script := shExample(t, "cloudflare.md", "3. Set secrets and deploy")
+	if !strings.HasPrefix(script, "awk ") {
+		t.Fatal("the first example must show how to print the configured Worker name before running Wrangler")
+	}
+	t.Setenv("HOME", t.TempDir())
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script)
+	// Use a stand-in config so the test cannot contact Wrangler or use a real deployment name.
+	cmd.Dir = t.TempDir()
+	const config = "name = \"test-worker\"\n[vars]\n[[durable_objects.bindings]]\nname = \"TEAM_HUB\"\n"
+	if err := os.WriteFile(filepath.Join(cmd.Dir, "wrangler.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := cmd.Output(); err != nil || string(out) != "name = \"test-worker\"\n" {
+		t.Errorf("Worker name check should print only the configured name: %v", err)
+	}
+}
+
+func TestOnboardingCloudflareAuditDenialFilter(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("the Cloudflare example requires jq")
+	}
+	script := shExample(t, "cloudflare.md", "7. Export and verify the audit log")
+	filter := script[strings.LastIndex(script, "\n")+1:]
+	if !strings.HasPrefix(filter, "jq ") {
+		t.Fatal("the audit example must end with the jq denial check")
+	}
+	t.Setenv("HOME", t.TempDir())
+	for _, check := range []struct {
+		name, export, stdout string
+		exit                 int
+	}{
+		{"empty", `{"entries":[]}`, "false\n", 1},
+		{"unrelated-entries", `{"entries":[
+			{"action":"event.policy-denied","actor_member_id":"mem-ben"},
+			{"action":"invite.redeemed","actor_member_id":"mem-ana"}
+		]}`, "false\n", 1},
+		{"matching-denial", `{"entries":[{"action":"event.policy-denied","actor_member_id":"mem-ana"}]}`, "true\n", 0},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			audit := t.TempDir()
+			if err := os.WriteFile(filepath.Join(audit, "export.json"), []byte(check.export), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("audit", audit)
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", filter)
+			out, err := cmd.Output()
+			if exit := cmd.ProcessState.ExitCode(); string(out) != check.stdout || exit != check.exit {
+				t.Errorf("documented jq check printed %q with exit %d, want %q with exit %d (%v)", out, exit, check.stdout, check.exit, err)
+			}
+		})
+	}
 }
 
 func TestOnboardingEdgeCaseGuidance(t *testing.T) {
