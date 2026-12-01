@@ -92,6 +92,17 @@ func TestCodexCanaryRequiresWorkingArms(t *testing.T) {
 	const failed = `printf '%s\n' '{"type":"turn.failed","error":{"message":"initialization failed"}}'` + "\n"
 	const startupError = `printf '%s\n' '{"type":"error","message":"initialization failed"}'` + "\n"
 	const reconnecting = `printf '%s\n' '{"type":"error","message":"Reconnecting... 1/5"}'` + "\n"
+	const codexStartup = `/bin/cat <<'EVENTS'
+{"type":"thread.started"}
+{"type":"item.completed","item":{"type":"error","message":"` + "`--dangerously-bypass-hook-trust`" + ` is enabled. Enabled hooks may run without review for this invocation."}}
+{"type":"item.completed","item":{"type":"error","message":"` + "`--dangerously-bypass-hook-trust`" + ` is enabled. Enabled hooks may run without review for this invocation."}}
+{"type":"item.completed","item":{"type":"error","message":"Model metadata for ` + "`" + codexModel + "`" + ` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}}
+{"type":"turn.started"}
+{"type":"error","message":"Reconnecting... waiting for network (Connection failed: error sending request)"}
+{"type":"error","message":"Reconnecting... waiting for network (Connection failed: error sending request)"}
+EVENTS
+`
+	const unknownItem = "printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"type\":\"error\",\"message\":\"Model metadata for `other-model` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.\"}}'\n"
 	const markers = "/usr/bin/touch session-start.marker user-prompt-submit.marker\n"
 	const stayAlive = "exec /bin/sleep 60\n"
 	const progress = thread + turn
@@ -102,6 +113,8 @@ func TestCodexCanaryRequiresWorkingArms(t *testing.T) {
 		wantIsolated            bool
 	}{
 		{"stops both arms at checkpoint", control, progress + reconnecting + stayAlive, 0, true},
+		{"known startup error items", codexStartup + markers + stayAlive, codexStartup + stayAlive, 0, true},
+		{"unknown startup error item", thread + unknownItem + turn + markers + stayAlive, progress + stayAlive, 1, false},
 		{"control nonzero before checkpoint", thread + "exit 9\n", progress + stayAlive, 1, false},
 		{"control deadline before checkpoint", markers + thread + stayAlive, progress + stayAlive, 1, false},
 		{"control startup error", startupError + markers + progress + completed, progress + stayAlive, 1, false},
@@ -246,6 +259,8 @@ func waitForCodexCanaryCheckpoint(ctx context.Context, progress, eventsDone <-ch
 }
 
 func scanCodexCanaryEvents(stdout io.Reader, progress chan<- struct{}) error {
+	const hookTrustNotice = "`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation."
+	const modelMetadataNotice = "Model metadata for `" + codexModel + "` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."
 	var threadStarted, turnStarted bool
 	lines := bufio.NewScanner(stdout)
 	lines.Buffer(nil, 16<<20)
@@ -261,7 +276,8 @@ func scanCodexCanaryEvents(stdout io.Reader, progress chan<- struct{}) error {
 			Type    string `json:"type"`
 			Message string `json:"message"`
 			Item    struct {
-				Type string `json:"type"`
+				Type    string `json:"type"`
+				Message string `json:"message"`
 			} `json:"item"`
 		}
 		if jsonv2.Unmarshal(lines.Bytes(), &event) != nil || event.Type == "" {
@@ -284,7 +300,8 @@ func scanCodexCanaryEvents(stdout io.Reader, progress chan<- struct{}) error {
 				return fmt.Errorf("Codex reported an unexpected error (turn started: %t)", turnStarted)
 			}
 		case "item.completed":
-			if !turnStarted && event.Item.Type == "error" {
+			if !turnStarted && event.Item.Type == "error" &&
+				event.Item.Message != hookTrustNotice && event.Item.Message != modelMetadataNotice {
 				return errors.New("Codex reported an error item before the turn")
 			}
 		case "turn.failed":
