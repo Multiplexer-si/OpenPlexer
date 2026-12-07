@@ -74,7 +74,16 @@ A member who creates a claim through the hub API sends an agent identity, an ite
 
 Phase 7 gives each developer an off-by-default switch for a hub home. The daemon saves a private local view of decisions, claims, and recent conversation alongside local session delivery and path state. Hook context and MCP reads use that saved view. The daemon sends the normal Room stream cursor. It sends no rendered digest, prompt, read receipt, or ranking input to the OpenPlexer hub. Turning the switch off invalidates those local files and stops queueing new context operations. Claims already sent can live until expiry, and Room history remains on the hub. [Local view and opt-in design](agent-context-design.md)
 
-When enabled, the daemon can send an implicit claim with a filtered repository-relative path, agent and member identity, fixed intent, 600-second lease, and retry key. A developer-configured MCP server can queue filtered posts and explicit claim operations for the same Room. The daemon sends these over the existing Room event and claim routes. Raw tool inputs, tool outputs, and transcripts stay outside this transfer. Room text placed in agent context can reach the agent's model provider or appear in its local transcript. The same team access and hub retention apply to this activity. [Outbound claim fields](agent-context-design.md#3-implicit-claims-from-writes-151) · [Trust model](trust-model.md#phase-7-room-context-design)
+When enabled, the daemon sends the operations below to the selected Room. Each request carries the Room ID in its route and the member bearer in the authorization header. The hub assigns the member attribution. [Claim delivery](agent-context-design.md#3-implicit-claims-from-writes-151) · [MCP tools](agent-context-design.md#7-room-tools-over-mcp)
+
+| Operation | Additional outbound data |
+|---|---|
+| Create a claim after a write or from MCP | `Idempotency-Key`, `agent.id`, `agent.vendor`, `item`, `paths`, `intent`, `mode`, `implicit`, and `ttl_seconds`. A hook claim sends one filtered repository-relative path, a fixed item and intent, shared mode, and 600 seconds. An MCP claim can include filtered Room patterns, supplied intent and mode, and a 3,600-second lease. |
+| Renew a hook claim or release a claim from a hook or MCP | `claim_id` in the route and the raw `session_id` in the body. A renew sends `ttl_seconds`. A session-end release also sends the fixed `outcome` of `session_end`. |
+| Post a decision, question, or answer from MCP | The event route's `Idempotency-Key`, `agent.id`, `agent.vendor`, `type`, and `body`. A `decision` sends `title`, `detail`, and optional `scope`, `scope_paths`, and `supersedes`. A `question` sends `text` and optional `addressed_to` and `ack_required`. An `answer` sends `question_id` and `text`. Each body accepts optional `thread_id` and `reply_to`. |
+| Post an ordinary decision | The existing decision fields above plus optional `scope_paths`, an array of filtered repository-relative paths or Room patterns. The ordinary post drops this field when Room context is off or the queued field belongs to an old opt-in epoch. |
+
+The installer registers the local MCP command without credentials. Raw tool inputs, outputs, and transcripts stay on the machine as far as OpenPlexer transfers are concerned. Room text placed in agent context can reach the agent's model provider or appear in its local transcript. The same team access and hub retention apply to this activity. [Trust model](trust-model.md#phase-7-room-context-design)
 
 ### Audit records and excluded data
 
