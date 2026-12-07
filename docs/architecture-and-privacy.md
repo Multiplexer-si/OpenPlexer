@@ -74,7 +74,7 @@ A member who creates a claim through the hub API sends an agent identity, an ite
 
 Phase 7 gives each developer an off-by-default switch for a hub home. The daemon saves a private local view of decisions, claims, and recent conversation alongside local session delivery and path state. Hook context and MCP reads use that saved view. The daemon sends the normal Room stream cursor. It sends no rendered digest, prompt, read receipt, or ranking input to the OpenPlexer hub. Turning the switch off invalidates those local files and stops queueing new context operations. Claims already sent can live until expiry, and Room history remains on the hub. [Local view and opt-in design](agent-context-design.md)
 
-When enabled, the daemon sends the operations below to the selected Room. Each request carries the Room ID in its route and the member bearer in the authorization header. The hub assigns the member attribution. [Claim delivery](agent-context-design.md#3-implicit-claims-from-writes-151) · [MCP tools](agent-context-design.md#7-room-tools-over-mcp)
+When enabled, the daemon sends the operations below to the selected Room. Each request carries the Room ID in its route and the member bearer in the authorization header. The hub assigns the member attribution. [Claim delivery](agent-context-design.md#3-implicit-claims-from-writes-151) · [MCP tools](agent-context-design.md#7-room-tools-over-mcp-155)
 
 | Operation | Additional outbound data |
 |---|---|
