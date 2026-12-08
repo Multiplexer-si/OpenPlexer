@@ -149,8 +149,9 @@ func readClaimSession(dir, vendor, session string) (claimSession, string, error)
 	if err := readClaimState(filepath.Join(records, name), &record); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return record, name, err
 	}
-	// The caller holds the registry lock. Once the end is in the session
-	// record, a concurrent copy of the same end request is redundant.
+	// The caller holds the registry lock. Writers publish markers atomically
+	// without that lock. Once the record is ended, another marker for the
+	// same session is redundant.
 	path := filepath.Join(dir, projects.SessionEndDirectory, name)
 	var ended bool
 	if err := readClaimState(path, &ended); err != nil {
@@ -286,14 +287,15 @@ func EndClaimSession(ctx context.Context, user, vendor, session string) error {
 	if !claimIdentity(vendor, session) {
 		return nil
 	}
-	name := tupleName(vendor, session)
-	if err := projects.WithSessionEnds(ctx, user, func(dir string) error {
-		return writeJSON(dir, name, true)
-	}); err != nil {
+	ends, err := projects.PrepareSessionEndDirectory(user)
+	if err != nil {
+		return err
+	}
+	if err := writeJSON(ends, tupleName(vendor, session), true); err != nil {
 		return err
 	}
 	// A contended registry can merge the durable end on its next access.
-	err := projects.WithSessionRegistry(ctx, user, func(dir string) error {
+	err = projects.WithSessionRegistry(ctx, user, func(dir string) error {
 		_, _, err := readClaimSession(dir, vendor, session)
 		return err
 	})

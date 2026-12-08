@@ -252,18 +252,21 @@ func WithSessionRegistry(ctx context.Context, userHome string, apply func(string
 	})
 }
 
-// WithSessionEnds serializes end requests independently of registry updates.
-func WithSessionEnds(ctx context.Context, userHome string, apply func(string) error) error {
+// PrepareSessionEndDirectory prepares the private directory for atomic,
+// lock-free writes of per-session end markers.
+func PrepareSessionEndDirectory(userHome string) (string, error) {
 	dir, err := registryDir(userHome)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err := preparePrivateDirectory(dir); err != nil {
-		return err
+		return "", err
 	}
-	return withDirectoryLock(ctx, filepath.Join(dir, SessionEndDirectory), func(dir string, _ fs.FileInfo) error {
-		return apply(dir)
-	})
+	ends := filepath.Join(dir, SessionEndDirectory)
+	if _, err := preparePrivateDirectory(ends); err != nil {
+		return "", err
+	}
+	return ends, nil
 }
 
 func withRegistryDirectory(ctx context.Context, userHome string, apply func(string, fs.FileInfo) error) error {
