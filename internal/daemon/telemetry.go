@@ -3,20 +3,12 @@ package daemon
 import (
 	"encoding/json"
 	"errors"
-	"io/fs"
-	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/multiplexer-si/openplexer/internal/room"
 )
 
 const maxPostBytes = 64 << 10
-
-var (
-	secretText = regexp.MustCompile(`ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|xox[baprs]-[A-Za-z0-9-]+|(?i:(?:api[_-]?key|secret|token)[\s\p{Z}\x{FEFF}]*[:=][\s\p{Z}\x{FEFF}]*['"][A-Za-z0-9_-]{16,})`)
-	codeText   = regexp.MustCompile("(?m)[{}`;]|=>|^[\\s\\p{Z}\\x{FEFF}]*(?:const|let|var|function|class|import|export|return|def|async|await|from|type|interface)\\s|^[\\s\\p{Z}\\x{FEFF}]*(?:if|for|while|switch|catch)\\s*\\(|^\\s*[\\w.$]+(?:\\s*\\([^\\n]*\\)\\s*:|\\s*[+*/?-]?=)")
-)
 
 type postFields struct {
 	ids, prose string
@@ -84,7 +76,7 @@ func copyPostFields(post room.EventPost, fields postFields, body map[string]any)
 	}
 	for _, field := range strings.Fields(fields.prose) {
 		if prose, present := src[field].(string); present {
-			if secretText.MatchString(prose) || codeText.MatchString(prose) {
+			if room.UnsafeText(prose) {
 				return errors.New("Room prose was rejected by the content filter")
 			}
 			body[field] = prose
@@ -103,7 +95,7 @@ func copyPostFields(post room.EventPost, fields postFields, body map[string]any)
 		if needs, ok := src["needs"].(map[string]any); ok {
 			allowed := make(map[string]string)
 			if text, present := needs["decision"].(string); present {
-				if secretText.MatchString(text) || codeText.MatchString(text) {
+				if room.UnsafeText(text) {
 					return errors.New("Room prose was rejected by the content filter")
 				}
 				allowed["decision"] = text
@@ -154,11 +146,9 @@ func copyPostList(src, dst map[string]any, field string, valid func(string) bool
 }
 
 func safeID(id string) bool {
-	return hubID.MatchString(id) && !secretText.MatchString(id)
+	return hubID.MatchString(id) && !room.LooksLikeSecret(id)
 }
 
 func safeRelativePath(path string) bool {
-	return fs.ValidPath(path) && !strings.ContainsAny(path, "\\:~") &&
-		strings.IndexFunc(path, unicode.IsControl) < 0 && !secretText.MatchString(path) &&
-		!codeText.MatchString(path)
+	return room.SafeRelativePath(path)
 }
