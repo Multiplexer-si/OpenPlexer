@@ -192,9 +192,10 @@ export const schemaMigrations: readonly Migration[] = [
     `,
   },
   {
-    version: 6,
+    // Version 6 was used by the first claim receipt migration.
+    version: 7,
     sql: `
-      CREATE TABLE claim_receipts (
+      CREATE TABLE IF NOT EXISTS claim_receipts (
         room_id TEXT NOT NULL,
         member_id TEXT NOT NULL,
         key TEXT NOT NULL,
@@ -203,7 +204,7 @@ export const schemaMigrations: readonly Migration[] = [
         expires_at_ms INTEGER NOT NULL,
         PRIMARY KEY (room_id, member_id, key)
       ) STRICT;
-      CREATE INDEX claim_receipts_expiry ON claim_receipts (expires_at_ms);
+      CREATE INDEX IF NOT EXISTS claim_receipts_expiry ON claim_receipts (expires_at_ms);
     `,
   },
 ];

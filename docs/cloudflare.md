@@ -90,7 +90,7 @@ Check the deployment.
 curl -fsS "$hub/healthz"
 ```
 
-The health check prints JSON with `ok` set to `true` and the current version in `schema`. The schema version is 5 at the time of writing. If DNS or TLS is still provisioning, wait for Cloudflare to show the hostname as active and retry the health check.
+The health check prints JSON with `ok` set to `true` and the current version in `schema`. The current schema version is 7. If DNS or TLS is still provisioning, wait for Cloudflare to show the hostname as active and retry the health check.
 
 Store a protected copy of `wrap-key-v1` separately from your audit exports. To retire a wrapping secret, follow the [wrapping key rotation steps](#rotate-the-wrapping-key).
 
