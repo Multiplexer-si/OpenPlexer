@@ -1,6 +1,7 @@
 package hubconformance
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"reflect"
@@ -94,6 +95,47 @@ func (f *fixture) claims(t *testing.T) {
 			f.call(t, post, path+"/"+claim.ID+"/release", f.member, releasePost, http.StatusOK)
 			f.requireRelease(t, claim, event.Seq(), "done")
 		}
+	})
+	t.Run("keyed-implicit-claim", func(t *testing.T) {
+		key := "implicit-" + f.missing
+		short := strings.TrimSuffix(claimPost, "}") + `,"implicit":true,"ttl_seconds":1}`
+		send := func(body string, want int) response {
+			t.Helper()
+			res, err := f.send(t.Context(), post, path, f.member, body, key)
+			if err != nil {
+				t.Fatal("keyed claim request did not complete")
+			}
+			res.expect(t, post, path, want)
+			return res
+		}
+		first := send(short, http.StatusOK)
+		claim, event, _ := claimReply(t, first, id, 1, "shared")
+		time.Sleep(1250 * time.Millisecond)
+		retry := send(strings.TrimSuffix(short, "}")+`,"mode":"shared"}`, http.StatusOK)
+		if !bytes.Equal(first.body, retry.body) {
+			t.Fatal("retry did not return the original lease and event")
+		}
+		f.requireRelease(t, claim, event.Seq(), "expired")
+		mismatch := send(strings.TrimSuffix(short, "}")+`,"mode":"exclusive"}`, http.StatusConflict)
+		if string(mismatch.body) != "{\"error\":\"idempotency key already used for a different claim\"}\n" {
+			t.Fatal("key mismatch did not return the fixed error")
+		}
+		f.requireRelease(t, claim, event.Seq(), "expired")
+
+		implicit := strings.TrimSuffix(claimPost, "}") + `,"implicit":true}`
+		second := f.call(t, post, path, f.member, implicit, http.StatusOK)
+		claim, event, _ = claimReply(t, second, id, 600, "shared")
+		prefix := path + "/" + claim.ID
+		var renewed lease
+		decodeWire(t, f.call(t, post, prefix+"/renew", f.member, renewPost, http.StatusOK).body, &renewed)
+		if renewed.ID != claim.ID || renewed.Expires.Equal(claim.Expires) {
+			t.Fatal("implicit renewal did not update the issued lease")
+		}
+		if len(f.replay(t, id, cursor(event.Seq()))) != 0 {
+			t.Fatal("implicit renewal appended a Room event")
+		}
+		f.call(t, post, prefix+"/release", f.member, releasePost, http.StatusOK)
+		f.requireRelease(t, claim, event.Seq(), "done")
 	})
 	t.Run("cross-project-conflicts", func(t *testing.T) {
 		exclusive := strings.TrimSuffix(claimPost, "}") + `,"mode":"exclusive"}`

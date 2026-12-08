@@ -122,7 +122,7 @@ test("applying the same migration twice preserves the schema and rows", async ()
     expect(migrate(storage)).toBe(currentSchema);
     expect(schema()).toEqual(before);
     expect(sql.exec("SELECT version FROM schema_migrations ORDER BY version").toArray()).toEqual([
-      { version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 },
+      { version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 },
     ]);
     expect(sql.exec("SELECT workspace_id, audit_seq, audit_tip FROM team").one()).toEqual({
       workspace_id: "workspace",

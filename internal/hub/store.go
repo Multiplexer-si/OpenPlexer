@@ -60,6 +60,7 @@ type state struct {
 	Policies       map[string]SignedBundle  `json:"policies"`
 	Rooms          map[string][]eventRecord `json:"rooms,omitempty"`
 	Claims         map[string]lease         `json:"claims,omitempty"`
+	ClaimReceipts  map[string]claimReceipt  `json:"claim_receipts,omitempty"`
 	RedeemFailures *redeemFailureWindow     `json:"redeem_failures,omitempty"`
 
 	PendingObservationDeletes map[string]struct{} `json:"pending_observation_deletes,omitempty"`

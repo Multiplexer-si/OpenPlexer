@@ -1,4 +1,4 @@
-import { canonicalJSON, hasTrailingText, isJsonObject } from "./canonical";
+import { canonicalJSON, hasDuplicateMembers, hasTrailingText, isJsonObject, parseJSON } from "./canonical";
 import type { JsonObject, JsonValue } from "./canonical";
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -8,13 +8,15 @@ const maxJSONDepth = 10_000;
 const numberMarker = "\ud800";
 const tokens = /"(?:[^"\\]|\\[^])*"|[{}\[\]]|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
 
-export function decodeRoomJSON(input: Uint8Array): JsonValue {
+export function decodeRoomJSON(input: Uint8Array, strict = false): JsonValue {
   let text: string;
   try {
     text = decoder.decode(input);
   } catch {
     throw new SyntaxError("is not valid UTF-8");
   }
+  const duplicates = new WeakSet<JsonObject>();
+  let result: JsonValue;
   try {
     JSON.parse(text);
     let depth = 0;
@@ -32,10 +34,12 @@ export function decodeRoomJSON(input: Uint8Array): JsonValue {
       }
       return token;
     });
-    return JSON.parse(encoded);
+    result = strict ? parseJSON(encoded, { duplicates }) : JSON.parse(encoded);
   } catch {
     throw new SyntaxError(hasTrailingText(text) ? "has text after the JSON value" : "is not valid JSON");
   }
+  if (strict && hasDuplicateMembers(result, duplicates)) throw new SyntaxError("contains a duplicate member");
+  return result;
 }
 
 export function encodeRoomJSON(value: JsonObject, outerDepth = 0): string {
@@ -242,10 +246,14 @@ export function validateEnvelope(value: JsonValue): void {
   }));
 }
 
-function readRequest<T>(input: Uint8Array, read: (r: Reader, obj: JsonObject) => T): T {
+function readRequest<T>(input: Uint8Array, read: (r: Reader, obj: JsonObject) => T, fields?: string[]): T {
   return validate((r) => {
-    const value = decodeRoomJSON(input);
+    const value = decodeRoomJSON(input, fields !== undefined);
     if (!isJsonObject(value)) throw new SyntaxError("must be an object");
+    if (fields && (Object.keys(value).some((key) => !fields.includes(key)) ||
+        (isJsonObject(value.agent) && Object.keys(value.agent).some((key) => !["id", "vendor", "parent"].includes(key))))) {
+      throw new SyntaxError("contains an unexpected member");
+    }
     return read(r, value);
   });
 }
@@ -268,7 +276,7 @@ export function denialDecidedAt(post: ReturnType<typeof parseEventPost>, receive
   return decidedAt;
 }
 
-export function parseClaimPost(input: Uint8Array) {
+export function parseClaimPost(input: Uint8Array, keyed = false) {
   return readRequest(input, (r, obj) => ({
     agent: r.field(obj, "", "agent", r.agent),
     item: r.field(obj, "", "item", r.text),
@@ -277,7 +285,7 @@ export function parseClaimPost(input: Uint8Array) {
     mode: r.field(obj, "", "mode", r.text, false),
     implicit: r.field(obj, "", "implicit", r.flag, false),
     ttl: r.field(obj, "", "ttl_seconds", r.integerFrom(1), false),
-  }));
+  }), keyed ? ["agent", "item", "paths", "intent", "mode", "implicit", "ttl_seconds"] : undefined);
 }
 
 export function parseClaimRenewal(input: Uint8Array) {

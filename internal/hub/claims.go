@@ -2,12 +2,14 @@ package hub
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
 	"time"
 
+	"github.com/multiplexer-si/openplexer/internal/audit"
 	"github.com/multiplexer-si/openplexer/internal/room"
 )
 
@@ -35,9 +37,14 @@ func (s *Store) claimEndpoint(run func(*state, request, time.Time) (any, error))
 		if err != nil {
 			return nil, err
 		}
+		pruned := st.pruneClaimReceipts(now)
 		result, operationErr := run(st, req, now)
-		// A failed renew or release may be the operation that found an expiry.
-		if swept || operationErr == nil {
+		if operationErr != nil && !errors.Is(operationErr, errInvalid) && !errors.Is(operationErr, errNotFound) &&
+			!errors.Is(operationErr, errClaimKey) && !errors.Is(operationErr, errClaimKeyConflict) {
+			return nil, operationErr
+		}
+		// Rejected operations still commit the sweep.
+		if swept || pruned || operationErr == nil {
 			if err := s.save(st); err != nil {
 				return nil, err
 			}
@@ -61,7 +68,11 @@ func (st *state) expireClaims(now time.Time) (bool, error) {
 }
 
 func createClaim(st *state, req request, now time.Time) (any, error) {
-	input, err := room.ParseClaimPost(req.body)
+	parse := room.ParseClaimPost
+	if len(req.Header.Values("Idempotency-Key")) != 0 {
+		parse = room.ParseKeyedClaimPost
+	}
+	input, err := parse(req.body)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errInvalid, err)
 	}
@@ -87,6 +98,21 @@ func createClaim(st *state, req request, now time.Time) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	key, err := claimKey(req)
+	if err != nil {
+		return nil, err
+	}
+	input.TTLSeconds, input.Mode = ttl, mode
+	digest, err := claimDigest(input)
+	if err != nil {
+		return nil, err
+	}
+	if receipt, ok := st.ClaimReceipts[key]; ok && key != "" {
+		if receipt.Digest != digest {
+			return nil, errClaimKeyConflict
+		}
+		return receipt.Response, nil
+	}
 	c := lease{
 		ID: rand.Text(), Room: req.roomID(), Member: req.member, Agent: agent,
 		Paths: input.Paths, Intent: input.Intent, Mode: mode, ExpiresAt: expires,
@@ -108,7 +134,14 @@ func createClaim(st *state, req request, now time.Time) (any, error) {
 		return nil, err
 	}
 	st.Claims[c.ID] = c
-	return map[string]any{"granted": c, "conflicts": conflicts, "event": room.EventMessage(event)}, nil
+	if err := st.auditClaimEvent(c, event, "claim.created", &c.Member, now); err != nil {
+		return nil, err
+	}
+	result := map[string]any{"granted": c, "conflicts": conflicts, "event": room.EventMessage(event)}
+	if key == "" {
+		return result, nil
+	}
+	return st.saveClaimReceipt(key, digest, result, now)
 }
 
 func renewClaim(st *state, req request, now time.Time) (any, error) {
@@ -126,7 +159,10 @@ func renewClaim(st *state, req request, now time.Time) (any, error) {
 	}
 	// E8 leaves the original Room event and the receiver's expiry intact.
 	st.Claims[c.ID] = c
-	return c, nil
+	return c, st.appendAudit(audit.Record{
+		Action: "claim.renewed", Target: "claim:" + c.ID, ActorMemberID: &c.Member, AgentSessionID: &c.Agent.ID,
+		Meta: map[string]any{"room_id": c.Room, "expires_at": c.ExpiresAt.Format(time.RFC3339Nano)},
+	}, now)
 }
 
 func releaseClaim(st *state, req request, now time.Time) (any, error) {
@@ -163,11 +199,15 @@ func (st *state) endClaim(c lease, outcome string, now time.Time) error {
 	if outcome != "" {
 		body["outcome"] = outcome
 	}
-	if _, err := st.appendEvent(c.Room, c.Member, c.Agent, "release", body, now, ""); err != nil {
+	event, err := st.appendEvent(c.Room, c.Member, c.Agent, "release", body, now, "")
+	if err != nil {
 		return err
 	}
 	delete(st.Claims, c.ID)
-	return nil
+	if outcome == "expired" {
+		return st.auditClaimEvent(c, event, "claim.expired", nil, now)
+	}
+	return st.auditClaimEvent(c, event, "claim.released", &c.Member, now)
 }
 
 func leaseExpiry(now time.Time, ttl int64) (time.Time, error) {
@@ -175,4 +215,11 @@ func leaseExpiry(now time.Time, ttl int64) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("%w: ttl_seconds must be between 1 and %d", errInvalid, maxTTL)
 	}
 	return now.Add(time.Duration(ttl) * time.Second), nil
+}
+
+func (st *state) auditClaimEvent(c lease, event room.Event, action string, actor *string, now time.Time) error {
+	return st.appendAudit(audit.Record{
+		Action: action, Target: "claim:" + c.ID, ActorMemberID: actor, AgentSessionID: &c.Agent.ID,
+		Meta: map[string]any{"room_id": c.Room, "seq": event.Seq(), "event_id": event.ID()},
+	}, now)
 }

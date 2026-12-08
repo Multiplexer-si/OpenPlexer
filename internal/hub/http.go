@@ -137,6 +137,10 @@ func respond(w http.ResponseWriter, body any, err error) {
 		writeError(w, http.StatusForbidden, errForbidden.Error())
 	case errors.Is(err, errNotFound):
 		writeError(w, http.StatusNotFound, errNotFound.Error())
+	case errors.Is(err, errClaimKeyConflict):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, errClaimKey):
+		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, errConflict):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, errInvalid):
