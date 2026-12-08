@@ -12,6 +12,8 @@ var Agent = hook.Agent{
 		"NotebookEdit": hook.FileTool("notebook_path"),
 		"Bash":         hook.ShellTool,
 	},
+	PostMatcher:  "Edit|NotebookEdit|Write",
+	PostSuccess:  postSuccess,
 	UserDirEnv:   "CLAUDE_CONFIG_DIR",
 	ConfigDir:    ".claude",
 	HookFile:     "settings.json",

@@ -102,6 +102,10 @@ When a covered action needs stale or rejected hub policy, the hook tries to sync
 
 Run `openplexer policy status` to see the last hub confirmation, the age limit, and the daemon heartbeat. Run `openplexer policy sync` for the affected home to recover. For a different home, run `openplexer --home <dir> policy sync`. A local-only home keeps using a verified file bundle after its advisory age passes. It makes no hub refresh requests. [Configure the age limit](local-policy.md#offline-and-stale)
 
+## Implicit claim inputs
+
+For an opted-in Room home, the claim hook consumes `PostToolUse` for `Write`, `Edit`, and `NotebookEdit`. It checks the tool response for the matching file or notebook path. Write reports a create or update. Edit returns a structured patch. NotebookEdit reports the edit mode and updated notebook and can return an error field. The hook skips ambiguous outputs and errors. `SessionEnd` carries the same `session_id` used by the write. Synthetic inputs cover all three tools and session end. The 2.1.327 live claim hook payloads still need a recording. [Claude Code hook input](https://code.claude.com/docs/en/hooks#posttooluse-input) · [Claude Code tool outputs](https://code.claude.com/docs/en/agent-sdk/typescript#tool-output-types)
+
 ## Remove
 
 1. Run `openplexer uninstall claude-code`, with the same `--scope`, `--project`, or `--file` as the install.

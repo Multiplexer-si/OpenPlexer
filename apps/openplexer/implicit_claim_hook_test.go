@@ -1,0 +1,183 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/multiplexer-si/openplexer/internal/adapter"
+	"github.com/multiplexer-si/openplexer/internal/projects"
+)
+
+func TestClaimHookInstallAndRemove(t *testing.T) {
+	for _, vendor := range []string{"claude-code", "codex"} {
+		t.Run(vendor, func(t *testing.T) {
+			c := newCLI(t)
+			t.Setenv("HOME", t.TempDir())
+			root := project(t)
+			c.must(exitOK, "configure", "--member", "ana")
+			c.must(exitOK, "install", vendor, "--project", root, "--portable")
+			agent, _ := adapter.Lookup(vendor)
+			path := agent.ProjectFile(root)
+			var doc struct {
+				Hooks map[string][]struct {
+					Matcher string `json:"matcher"`
+					Hooks   []struct {
+						Command string `json:"command"`
+						Timeout int    `json:"timeout"`
+					} `json:"hooks"`
+				} `json:"hooks"`
+			}
+			readJSON(t, path, &doc)
+			for event, stage := range map[string]string{"PostToolUse": "post-tool", "SessionEnd": "session-end"} {
+				groups := doc.Hooks[event]
+				if len(groups) != 1 || len(groups[0].Hooks) != 1 {
+					t.Errorf("%s did not have one managed handler", event)
+					continue
+				}
+				group := groups[0]
+				handler := group.Hooks[0]
+				if handler.Command != "openplexer hook "+vendor+" "+stage+" --project-home" ||
+					handler.Timeout != 2 || strings.Contains(group.Matcher, "Bash") {
+					t.Errorf("%s matcher, timeout or command did not match the claim hook contract", event)
+				}
+			}
+			before := readFile(t, path)
+			c.must(exitOK, "install", vendor, "--project", root)
+			if readFile(t, path) != before {
+				t.Error("reinstall changed the managed lifecycle entries")
+			}
+			c.must(exitOK, "uninstall", vendor, "--project", root)
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Error("uninstall left managed lifecycle entries behind")
+			}
+		})
+	}
+}
+
+func TestClaimHookPayloads(t *testing.T) {
+	for _, vendor := range []string{"claude-code", "codex"} {
+		t.Run(vendor, func(t *testing.T) {
+			c, user, home, root, cwd := claimHookFixture(t, vendor)
+			writeFile(t, filepath.Join(root, "referent"), "local file")
+			if err := os.Symlink("../referent", filepath.Join(cwd, "link")); err != nil {
+				t.Fatal("could not set up a symlink target")
+			}
+			post := func(tool string, input map[string]string, response any) {
+				t.Helper()
+				c.stdin = claimHookPayload(t, cwd, "session", "PostToolUse", tool, input, response)
+				if code, out, err := c.run("hook", vendor, "post-tool", "--project-home"); code != 0 || out != "" || err != "" {
+					t.Errorf("post-tool hook must exit silently, got %d", code)
+				}
+			}
+			want := map[string]bool{}
+			const private = "fixture-private-text"
+			if vendor == "claude-code" {
+				post("Write", map[string]string{"file_path": "link", "content": private}, map[string]any{"filePath": "link", "type": "update"})
+				post("Edit", map[string]string{"file_path": "edit"}, map[string]any{"filePath": "edit", "structuredPatch": []any{}})
+				post("NotebookEdit", map[string]string{"notebook_path": "note.ipynb"}, map[string]any{
+					"notebook_path": "note.ipynb", "edit_mode": "delete", "updated_file": private,
+				})
+				post("NotebookEdit", map[string]string{"notebook_path": "bad.ipynb"}, map[string]any{
+					"notebook_path": "bad.ipynb", "edit_mode": "delete", "updated_file": private, "error": "operation failed",
+				})
+				post("Write", map[string]string{"file_path": "other"}, "operation failed")
+				post("Write", map[string]string{"file_path": "guess"}, map[string]string{"filePath": "different", "type": "create"})
+				post("Write", map[string]string{"file_path": "../.claude/settings.json"}, map[string]string{
+					"filePath": "../.claude/settings.json", "type": "update",
+				})
+				post("Write", map[string]string{"file_path": "notes[1]"}, map[string]string{"filePath": "notes[1]", "type": "create"})
+				post("Write", map[string]string{"file_path": filepath.Join(user, "outside")}, map[string]string{
+					"filePath": filepath.Join(user, "outside"), "type": "create",
+				})
+				want["referent"], want["src/edit"], want["src/note.ipynb"] = true, true, true
+			} else {
+				summary := "Wall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\nM moved\nM link\nD removed\nD removed-link\n"
+				patch := "*** Begin Patch\n*** Update File: old-link\n*** Move to: moved\n@@\n-a\n+" + private +
+					"\n*** Update File: link\n@@\n-a\n+b\n*** Delete File: removed\n*** Delete File: removed-link\n*** End Patch"
+				post("apply_patch", map[string]string{"command": patch}, "Exit code: 0\n"+summary)
+				post("apply_patch", map[string]string{"command": "*** Begin Patch\n*** Delete File: other\n*** End Patch"}, "Exit code: 1\n"+summary)
+				for _, path := range []string{"src/old-link", "src/moved", "referent", "src/removed", "src/removed-link"} {
+					want[path] = true
+				}
+			}
+			post("Bash", map[string]string{"command": "touch shell-created"}, map[string]string{"stdout": ""})
+			dir := filepath.Join(home, "room-claims")
+			items, err := os.ReadDir(dir)
+			if err != nil || len(items) != len(want) {
+				t.Fatalf("got %d queued claims, want %d covered successful writes", len(items), len(want))
+			}
+			for _, item := range items {
+				path := filepath.Join(dir, item.Name())
+				raw := readFile(t, path)
+				if strings.Contains(raw, private) || strings.Contains(raw, "*** Begin Patch") {
+					t.Error("queued data contained raw tool input or output")
+				}
+				var job struct{ Path string }
+				if json.Unmarshal([]byte(raw), &job) != nil || !want[job.Path] {
+					t.Error("queued an unexpected target")
+				}
+				delete(want, job.Path)
+				info, err := item.Info()
+				if err != nil || info.Mode().Perm() != 0600 {
+					t.Error("claim job must be owner-only")
+				}
+			}
+			c.stdin = claimHookPayload(t, cwd, "session", "SessionEnd", "", nil, nil)
+			if code, out, err := c.run("hook", vendor, "session-end", "--project-home"); code != 0 || out != "" || err != "" {
+				t.Errorf("session-end hook must exit silently, got %d", code)
+			}
+			recordDir := filepath.Join(user, ".openplexer", "room-claim-sessions")
+			records, err := os.ReadDir(recordDir)
+			if err != nil || len(records) != 1 {
+				t.Fatal("missing private session record")
+			}
+			var record struct{ Ended bool }
+			readJSON(t, filepath.Join(recordDir, records[0].Name()), &record)
+			if !record.Ended {
+				t.Fatal("SessionEnd did not mark the saved session ended")
+			}
+		})
+	}
+}
+
+func claimHookFixture(t *testing.T, vendor string) (cli, string, string, string, string) {
+	t.Helper()
+	c := newCLI(t)
+	user := t.TempDir()
+	t.Setenv("HOME", user)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(user, ".claude"))
+	t.Setenv("CODEX_HOME", filepath.Join(user, ".codex"))
+	home := os.Getenv("OPENPLEXER_HOME")
+	root := project(t)
+	cwd := filepath.Join(root, "src")
+	if err := os.Mkdir(cwd, 0700); err != nil {
+		t.Fatal("could not make a nested write directory")
+	}
+	c.must(exitOK, "configure", "--member", "ana")
+	c.must(exitOK, "install", vendor, "--project", root, "--portable")
+	writeFile(t, filepath.Join(home, "config.json"), `{"member_id":"ana","hub_url":"https://hub.example","project_id":"demo","token":"`+
+		strings.Repeat("A", 43)+`","room_context":true,"room_context_epoch":"epoch"}`)
+	user, _, _ = projects.Directory(user)
+	home, _, _ = projects.Directory(home)
+	root, _, _ = projects.Directory(root)
+	cwd, _, _ = projects.Directory(cwd)
+	return c, user, home, root, cwd
+}
+
+func claimHookPayload(t *testing.T, cwd, session, event, tool string, input map[string]string, response any) string {
+	t.Helper()
+	payload := map[string]any{"hook_event_name": event, "session_id": session, "cwd": cwd, "transcript_path": nil}
+	if tool != "" {
+		payload["tool_name"], payload["tool_input"], payload["tool_response"] = tool, input, response
+	} else {
+		payload["reason"] = "other"
+	}
+	text, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal("could not encode synthetic hook payload")
+	}
+	return string(text)
+}

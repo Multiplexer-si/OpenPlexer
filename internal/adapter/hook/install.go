@@ -83,7 +83,7 @@ func isBlank(text []byte) bool {
 type ours struct {
 	command            jsonedit.Node
 	commandText        string
-	session            bool
+	stage              string
 	list               jsonedit.Node
 	event              jsonedit.Node
 	eventIdx, groupIdx int
@@ -150,9 +150,9 @@ func inspect(text []byte, agent, event string) (*layout, error) {
 				if m, dup := handler.DuplicateKey(); dup {
 					return nil, l.refuse(m.KeyStart, "duplicate key %q in %s.hooks[%d]", m.Key, where, hi)
 				}
-				if cmd, text, session, ok := l.ownedBy(handler, agent); ok {
+				if cmd, text, stage, ok := l.ownedBy(handler, agent, em.Key); ok {
 					l.ours = append(l.ours, ours{
-						command: cmd, commandText: text, session: session, list: list, event: em.Value,
+						command: cmd, commandText: text, stage: stage, list: list, event: em.Value,
 						eventIdx: ei, groupIdx: gi, handlerIdx: hi,
 					})
 				}
@@ -167,11 +167,15 @@ func (l *layout) refuse(offset int, format string, args ...any) error {
 	return fmt.Errorf("%s at line %d, column %d", fmt.Sprintf(format, args...), line, col)
 }
 
-func (l *layout) ownedBy(handler jsonedit.Node, agent string) (jsonedit.Node, string, bool, bool) {
+func (l *layout) ownedBy(handler jsonedit.Node, agent, event string) (jsonedit.Node, string, string, bool) {
 	node, ok, _ := handler.Get("command")
 	var command string
 	if !ok || node.Kind != jsonedit.String || l.doc.Decode(node, &command) != nil {
-		return node, "", false, false
+		return node, "", "", false
+	}
+	if stage := eventStage(event); stage != "" && stage != PreTool {
+		_, managed := lifecycleCommand(l.doc, handler, command, agent, stage)
+		return node, command, stage, managed
 	}
 	var args []string
 	if argsNode, ok, _ := handler.Get("args"); ok && argsNode.Kind == jsonedit.Array {
@@ -191,11 +195,13 @@ func (l *layout) ownedBy(handler jsonedit.Node, agent string) (jsonedit.Node, st
 	for _, words := range segments {
 		for i := 0; i+2 < len(words); i++ {
 			if isOpenplexer(words[i]) && words[i+1] == "hook" && words[i+2] == agent {
-				return node, command, i+3 < len(words) && words[i+3] == SessionStart, true
+				if i+3 >= len(words) || words[i+3] != SessionStart && words[i+3] != PostTool && words[i+3] != SessionEnd {
+					return node, command, PreTool, true
+				}
 			}
 		}
 	}
-	return node, "", false, false
+	return node, "", "", false
 }
 
 func isOpenplexer(word string) bool {
@@ -225,7 +231,7 @@ func Install(text []byte, exists bool, h Handler) ([]byte, Change, Level, error)
 	if err != nil {
 		return nil, Unchanged, AddedUnknown, err
 	}
-	l.ours = slices.DeleteFunc(l.ours, func(o ours) bool { return o.session != (h.Event == sessionStartEvent) })
+	l.ours = slices.DeleteFunc(l.ours, func(o ours) bool { return o.stage != eventStage(h.Event) })
 	if len(l.ours) > 0 {
 		out, change, err := l.repoint(text, h)
 		return out, change, AddedUnknown, err
@@ -261,19 +267,8 @@ func newFile(h Handler) []byte {
 }
 
 func canonical(command string, h Handler) bool {
-	segments := Segments(command)
-	if len(segments) != 1 {
-		return false
-	}
-	w := segments[0]
-	if len(w) != 4 && !(len(w) == 5 && w[0] == "openplexer" && w[4] == "--project-home") {
-		return false
-	}
-	stage := PreTool
-	if h.Event == sessionStartEvent {
-		stage = SessionStart
-	}
-	return isOpenplexer(w[0]) && w[1] == "hook" && w[2] == h.Agent && w[3] == stage
+	_, ok := parseManaged(command, h.Agent, eventStage(h.Event))
+	return ok
 }
 
 func hasPortablePreTool(text []byte, agent string) (bool, error) {
@@ -297,8 +292,17 @@ func hasPortablePreTool(text []byte, agent string) (bool, error) {
 func (l *layout) repoint(text []byte, h Handler) ([]byte, Change, error) {
 	var edits []jsonedit.Edit
 	for _, o := range l.ours {
-		if o.commandText != h.Command && canonical(o.commandText, h) {
-			e, err := l.doc.ReplaceValue(o.command, h.Command)
+		next := h.Command
+		previous, managed := parseManaged(o.commandText, h.Agent, eventStage(h.Event))
+		if managed && previous.Home != "" {
+			target, ok := parseManaged(next, h.Agent, eventStage(h.Event))
+			if ok && !target.Portable {
+				next = shellQuote(target.Executable) + " --home " + shellQuote(previous.Home) + " hook " +
+					h.Agent + " " + eventStage(h.Event)
+			}
+		}
+		if o.commandText != next && managed {
+			e, err := l.doc.ReplaceValue(o.command, next)
 			if err != nil {
 				return nil, Unchanged, err
 			}
@@ -317,15 +321,12 @@ func (l *layout) repoint(text []byte, h Handler) ([]byte, Change, error) {
 // it removes each emptied container and keeps the top level. remove tells the
 // caller to delete the file.
 func Uninstall(text []byte, agent string, added Level) (out []byte, remove bool, change Change, err error) {
-	return uninstall(text, agent, added, AddedUnknown)
+	return uninstall(text, agent, added, nil)
 }
 
-func uninstall(text []byte, agent string, added, sessionAdded Level) (out []byte, remove bool, change Change, err error) {
+func uninstall(text []byte, agent string, added Level, levels map[string]Level) (out []byte, remove bool, change Change, err error) {
 	if added == AddedUnknown {
 		added = AddedHooksObject
-	}
-	if sessionAdded == AddedUnknown {
-		sessionAdded = AddedHooksObject
 	}
 	cur := text
 	for {
@@ -339,11 +340,14 @@ func uninstall(text []byte, agent string, added, sessionAdded Level) (out []byte
 		if len(l.ours) == 0 {
 			return cur, false, change, nil
 		}
-		// Remove the startup entry first. The first installed entry owns
-		// any parent containers created by the install.
+		// The pre-tool entry owns any parent containers created by install.
 		entry, level := l.ours[0], added
-		if i := slices.IndexFunc(l.ours, func(o ours) bool { return o.session }); i >= 0 {
-			entry, level = l.ours[i], sessionAdded
+		if i := slices.IndexFunc(l.ours, func(o ours) bool { return o.stage != PreTool }); i >= 0 {
+			entry = l.ours[i]
+			level = levels[entry.stage]
+			if level == AddedUnknown {
+				level = AddedHooksObject
+			}
 		}
 		edit, wholeDocument, err := l.removal(entry, level)
 		if err != nil {

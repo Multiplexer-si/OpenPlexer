@@ -10,7 +10,7 @@ flowchart LR
         agent["Claude Code or Codex"] -->|PreToolUse| hook["openplexer hook and local gate"]
         hook -->|reads| policy["Signed policy on disk"]
         hook -->|attempts to append| log["Local decision log"]
-        hook -->|queues denials| outbox["Room outbox"]
+        hook -->|queues denials and opt-in claims| outbox["Room outbox"]
         outbox --> daemon["openplexer daemon"]
         daemon -->|stores verified policy| policy
     end
@@ -20,7 +20,7 @@ flowchart LR
 
 - **Local gate.** The coding agent runs `openplexer hook` before a matched tool call. The adapter turns the input into policy queries. The hook opens and verifies the local policy and attempts to record decisions that reach the gate. If the audit append fails, the hook preserves a policy denial and blocks an otherwise allowed call. The gate can use a signed bundle from disk and a trusted local key set without a hub. [Local policy gate](local-policy.md).
 - **Hub and signed policy.** `openplexer-hub` serves one team. Each project names one repository and has a Room with the same ID. The hub signs the policy bundle with its ES256 key. On sync, `openplexer` checks the bundle against both the hub's advertised keys and the public keys pinned locally. Load and sync reject versions below the project's floor and different content at the floor version. The floor survives key and config changes and removal of the stored policy. [Hub setup](hub.md), [team enrollment](onboarding.md), and [the version checks](local-policy.md#what-a-load-accepts).
-- **Room.** The Room is a sequence of events for a project. The hub serves replay and live updates and provides an API for claim leases. `openplexer daemon` resumes the stream from its saved position and writes received events as JSON lines to standard output. The daemon also delivers queued posts. The local hook reads policy directly from disk. [Room HTTP API](hub.md#http-api).
+- **Room.** The Room is a sequence of events for a project. The hub serves replay and live updates and provides an API for claim leases. `openplexer daemon` resumes the stream from its saved position and writes received events as JSON lines to standard output. The daemon also delivers queued posts and implicit claim operations. The local hook reads policy directly from disk. [Room HTTP API](hub.md#http-api).
 - **Team audit log and verifier.** The hub writes its own hash chain and signs a checkpoint at export with a separate ES256 key. `openplexer-verify` reads the JSON export, a checkpoint key set, and any supplied checkpoints from files. It runs offline on any review machine. [Export and verify an audit log](audit.md).
 
 ## What each setup guarantees
@@ -49,6 +49,9 @@ The local hook and a policy loaded from a file need no network. For a hub home, 
 | Before redemption and during `join` to check the fingerprint before the policy fetch. Also during each sync that gets a policy response with a signed token. | `GET /.well-known/jwks.json` | A request for the public policy JSON Web Key Set (JWKS). No bearer token or request body. The advertised keys do not replace the local pin. |
 | When the daemon connects or reconnects to the Room stream | `GET /api/v1/rooms/{room}/stream?last_seq=N` | The Room ID, member bearer token, and last saved sequence number in the `last_seq` query parameter. The cursor starts at zero. There is no request body. |
 | When the running daemon flushes the outbox, which it checks on a one-second timer | `POST /api/v1/rooms/{room}/events` | The Room ID, member bearer token, and an `Idempotency-Key` made from the local queue time and a random suffix. The JSON contains `type`, `body`, and, for an agent post, `agent.id`, `agent.vendor`, and optional `agent.parent`. Retries use the same key. |
+| When the daemon drains an opted-in hook's write claims | `POST /api/v1/rooms/{room}/claims` | The Room ID, member bearer token, and a random `Idempotency-Key` kept for retries. The JSON has the raw session ID and vendor, one filtered relative path, fixed item and intent, shared mode, `implicit: true`, and a 600-second TTL. |
+| When a new write touches a claim near expiry | `POST /api/v1/rooms/{room}/claims/{claim}/renew` | The Room ID, claim ID, member bearer token, raw session ID, and a 600-second TTL. |
+| When a hook session ends | `POST /api/v1/rooms/{room}/claims/{claim}/release` | The saved Room ID, issued claim ID, member bearer token, raw session ID, and the fixed outcome `session_end`. |
 
 After a hub `behind` error, the daemon opens a new GET stream from its saved cursor. A valid event with a higher sequence advances the cursor even across a gap. A sequence gap alone triggers no resume.
 
@@ -70,6 +73,12 @@ A hub-configured hook can queue `policy.denied` when a verified policy denies a 
 
 A member who creates a claim through the hub API sends an agent identity, an item, paths, and intent. The request can include a claim mode, duration, and the `implicit` flag. Renewals and releases send a claim ID and a session ID, plus a new duration or an optional release outcome. Direct HTTP requests bypass the daemon's filters. The hub validates events, but direct posts can contain prose and extra body fields that the daemon would have rejected or dropped. [Hub HTTP API](hub.md#http-api) and [content filters](trust-model.md#free-text-filtering-is-a-heuristic).
 
+### Implicit claims
+
+Room context is off by default. With it enabled, a successful covered file tool can queue a claim for each safe literal path. The hook stores those paths and the session's Room binding locally. The daemon sends the requests on its one-second tick. A write with 120 seconds or less on a live lease can renew it. The hub keeps the original create response for 24 hours so a retry can recover the same lease. A renewal adds no Room event. Session end uses the saved binding even if the checkout registration has changed.
+
+Only the path and the fixed claim fields above leave the machine. The hook sends no absolute paths, command text, patches, tool results, or file contents. The local list of recent paths stays on the machine. [Implicit claim design](agent-context-design.md#3-implicit-claims-from-writes-151)
+
 ### Planned Room context
 
 Phase 7 gives each developer an off-by-default switch for a hub home. The daemon saves a private local view of decisions, claims, and recent conversation alongside local session delivery and path state. Hook context and MCP reads use that saved view. The daemon sends the normal Room stream cursor. It sends no rendered digest, prompt, read receipt, or ranking input to the OpenPlexer hub. Turning the switch off invalidates those local files and stops queueing new context operations. Claims already sent can live until expiry, and Room history remains on the hub. [Local view and opt-in design](agent-context-design.md)
@@ -78,8 +87,8 @@ When enabled, the daemon sends the operations below to the selected Room. Each r
 
 | Operation | Additional outbound data |
 |---|---|
-| Create a claim after a write or from MCP | `Idempotency-Key`, `agent.id`, `agent.vendor`, `item`, `paths`, `intent`, `mode`, `implicit`, and `ttl_seconds`. A hook claim sends one filtered repository-relative path, a fixed item and intent, shared mode, and 600 seconds. An MCP claim can include filtered Room patterns, supplied intent and mode, and a 3,600-second lease. |
-| Renew a hook claim or release a claim from a hook or MCP | `claim_id` in the route and the raw `session_id` in the body. A renew sends `ttl_seconds`. A session-end release also sends the fixed `outcome` of `session_end`. |
+| Create a claim from MCP | `Idempotency-Key`, `agent.id`, `agent.vendor`, `item`, `paths`, `intent`, `mode`, `implicit`, and `ttl_seconds`. An MCP claim can include filtered Room patterns, supplied intent and mode, and a 3,600-second lease. |
+| Release a claim from MCP | `claim_id` in the route and the raw `session_id` in the body. |
 | Post a decision, question, or answer from MCP | The event route's `Idempotency-Key`, `agent.id`, `agent.vendor`, `type`, and `body`. A `decision` sends `title`, `detail`, and optional `scope`, `scope_paths`, and `supersedes`. A `question` sends `text` and optional `addressed_to` and `ack_required`. An `answer` sends `question_id` and `text`. Each body accepts optional `thread_id` and `reply_to`. |
 | Post an ordinary decision | The existing decision fields above plus optional `scope_paths`, an array of filtered repository-relative paths or Room patterns. The ordinary post drops this field when Room context is off or the queued field belongs to an old opt-in epoch. |
 
@@ -87,7 +96,7 @@ The installer registers the local MCP command without credentials. Raw tool inpu
 
 ### Audit records and excluded data
 
-Local policy loads and evaluations can write to `audit.jsonl`. Those records can include member and session IDs, paths, policy reasons, and the SHA-256 of a checked command. The daemon never uploads this log. The hub builds its own records when members are added or removed, a project is added, a policy changes, or the hub accepts a new denial event. The denial audit record holds the member and session IDs and a reference to the Room event. Its body and detailed local verdict stay out of the team audit record. [Local audit log](local-policy.md#the-audit-log) and [hub audit log](hub.md#export-the-audit-log).
+Local policy loads and evaluations can write to `audit.jsonl`. Those records can include member and session IDs, paths, policy reasons, and the SHA-256 of a checked command. The daemon never uploads this log. The hub builds its own records when members are added or removed, a project is added, a policy changes, or the hub accepts a new denial event. The denial audit record holds the member and session IDs and a reference to the Room event. The hub also records claim creation, renewal, release, and expiry. Its body and detailed local verdict stay out of the team audit record. [Local audit log](local-policy.md#the-audit-log) and [hub audit log](hub.md#export-the-audit-log).
 
 The operator can export team records on the hub host. A lead can also send a lead bearer token to `GET /api/v1/audit/export`. The hub returns the records and a signed checkpoint. The public checkpoint keys are at `GET /.well-known/audit-jwks.json`, separate from the policy keys. The verifier reads files supplied by the reviewer. [Export and verify an audit log](audit.md#export-from-the-hub).
 

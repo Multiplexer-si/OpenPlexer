@@ -38,7 +38,7 @@ const usage = `usage:
   openplexer policy check [--agent <name>] [--session <id>] [--repo <repo>] <action> <target>
   openplexer install <agent> [--scope user|project] [--project <dir>] [--file <path>] [--portable]
   openplexer uninstall <agent> [--scope user|project] [--project <dir>] [--file <path>]
-  openplexer hook <agent> pre-tool|session-start [--project-home]
+  openplexer hook <agent> pre-tool|session-start|post-tool|session-end [--project-home]
 
 An agent is claude-code or codex.
 
