@@ -187,6 +187,78 @@ func TestRoomViewRebuildMatchesReplay(t *testing.T) {
 	}
 }
 
+func TestRoomViewRebuildsWhenQuestionAnsweredBitIsMissing(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	serviceTestHome(t, home)
+	enableRoomView(t, home)
+	question := viewTestEvent(t, viewTestRoom, 1, "question", `{"text":"first","addressed_to":"mem-ana","ack_required":true}`)
+	answer := viewTestEvent(t, viewTestRoom, 2, "answer", `{"text":"answered","question_id":"e1"}`)
+	open := viewTestEvent(t, viewTestRoom, 3, "question", `{"text":"second","addressed_to":"mem-ana","ack_required":true}`)
+	frames := viewTestFrame(t, question) + viewTestFrame(t, answer) + viewTestFrame(t, open)
+	useViewTestStream(t, func(*http.Request) *http.Response { return viewTestStream(frames) })
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := Run(ctx, home, func() time.Time { return loadedAt }, func(ev room.Event) error {
+		if ev.Seq() == 3 {
+			cancel()
+		}
+		return nil
+	}, func(error) {}); err != nil {
+		t.Fatal(err)
+	}
+	original := viewTestSnapshot(t, home)
+	if got := original.OpenQuestions("mem-ana", loadedAt); len(got) != 1 || got[0].ID != "e3" {
+		t.Fatal("the saved view must keep the answered question closed and the other question open")
+	}
+	binding, err := ReadRoomContext(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := readFile(t, filepath.Join(home, roomViewFile))
+	for _, replacement := range []string{
+		`,"answered":null`, `,"Answered":true`, `,"answered":true,"answered":false`, `,"answered":true,"extra":true`, "",
+	} {
+		corrupt := bytes.Replace(saved, []byte(`,"answered":true`), []byte(replacement), 1)
+		if bytes.Equal(corrupt, saved) {
+			t.Fatal("snapshot did not store the true answered bit")
+		}
+		if err := writeFile(home, roomViewFile, corrupt); err != nil {
+			t.Fatal(err)
+		}
+		if view, err := ReadRoomView(t.Context(), home, binding, loadedAt); err == nil {
+			t.Errorf("accepted a corrupt answered bit and returned %d open questions", len(view.OpenQuestions("mem-ana", loadedAt)))
+		}
+	}
+
+	ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	next := viewTestFrame(t, viewTestEvent(t, viewTestRoom, 4, "status", `{"summary":"next"}`))
+	useViewTestStream(t, func(r *http.Request) *http.Response {
+		if r.URL.RawQuery != "last_seq=0" {
+			t.Errorf("restart requested %s, want sequence zero", r.URL.RawQuery)
+		}
+		return viewTestStream(frames + next)
+	})
+	var printed []int64
+	if err := Run(ctx, home, func() time.Time { return loadedAt }, func(ev room.Event) error {
+		printed = append(printed, ev.Seq())
+		if ev.Seq() == 4 {
+			stop()
+		}
+		return nil
+	}, func(error) {}); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt := viewTestSnapshot(t, home)
+	if rebuilt.ViewID == original.ViewID || rebuilt.LastSeq != 4 || !slices.Equal(printed, []int64{4}) {
+		t.Errorf("restart must write a fresh view through 4 and print only 4, printed %v", printed)
+	}
+	if got := rebuilt.OpenQuestions("mem-ana", loadedAt); len(got) != 1 || got[0].ID != "e3" {
+		t.Error("replay did not restore the closed and open questions")
+	}
+}
+
 func TestRoomViewRestartsAtCommitBoundaries(t *testing.T) {
 	for _, cut := range []string{"foreground output", "cursor rename", "view rename"} {
 		t.Run(cut, func(t *testing.T) {

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"os"
@@ -47,15 +48,16 @@ func openRoomView(home string) (*os.File, error) {
 
 // A v1 TTL can put an expiry beyond year 9999. Keep normal timestamps
 // in UTC RFC 3339 and use exact Unix milliseconds outside that range.
-var roomViewTimes = jsonv2.JoinOptions(
-	jsonv2.WithMarshalers(jsonv2.MarshalFunc(func(at time.Time) ([]byte, error) {
-		at = at.UTC()
-		if at.Year() >= 0 && at.Year() <= 9999 {
-			return at.MarshalJSON()
-		}
-		return strconv.AppendInt(nil, at.UnixMilli(), 10), nil
-	})),
-	jsonv2.WithUnmarshalers(jsonv2.UnmarshalFunc(func(data []byte, at *time.Time) error {
+var roomViewMarshal = jsonv2.WithMarshalers(jsonv2.MarshalFunc(func(at time.Time) ([]byte, error) {
+	at = at.UTC()
+	if at.Year() >= 0 && at.Year() <= 9999 {
+		return at.MarshalJSON()
+	}
+	return strconv.AppendInt(nil, at.UnixMilli(), 10), nil
+}))
+
+var roomViewUnmarshal = jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(
+	jsonv2.UnmarshalFunc(func(data []byte, at *time.Time) error {
 		if len(data) > 0 && data[0] == '"' {
 			if err := at.UnmarshalJSON(data); err != nil {
 				return err
@@ -72,13 +74,29 @@ var roomViewTimes = jsonv2.JoinOptions(
 			return errRoomViewUnavailable
 		}
 		return nil
-	})),
-)
+	}),
+	jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, row *room.ConversationRow) error {
+		type ConversationRow room.ConversationRow
+		var stored struct {
+			ConversationRow
+			Answered *bool `json:"answered"`
+		}
+		if err := jsonv2.UnmarshalDecode(dec, &stored); err != nil {
+			return err
+		}
+		if stored.Kind == "question" && stored.Answered == nil {
+			return errRoomViewUnavailable
+		}
+		*row = room.ConversationRow(stored.ConversationRow)
+		row.Answered = stored.Answered != nil && *stored.Answered
+		return nil
+	}),
+))
 
 func decodeRoomView(file *os.File, binding RoomContext) (RoomView, error) {
 	defer file.Close()
 	var view RoomView
-	if err := jsonv2.UnmarshalRead(file, &view, jsonv2.RejectUnknownMembers(true), roomViewTimes); err != nil ||
+	if err := jsonv2.UnmarshalRead(file, &view, jsonv2.RejectUnknownMembers(true), roomViewUnmarshal); err != nil ||
 		view.Version != roomViewVersion || view.ViewID == "" || view.Room != binding.Room ||
 		view.Epoch != binding.Epoch || view.SavedAt.IsZero() || view.LastSeq < 0 || view.LastSeq > 1<<53-1 ||
 		!view.validProjection() {
@@ -138,7 +156,7 @@ func (v RoomView) validProjection() bool {
 }
 
 func saveRoomView(home string, view *RoomView) error {
-	data, err := jsonv2.Marshal(view, roomViewTimes)
+	data, err := jsonv2.Marshal(view, roomViewMarshal)
 	if err != nil {
 		return errRoomViewUnavailable
 	}
