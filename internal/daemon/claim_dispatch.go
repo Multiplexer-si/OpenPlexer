@@ -201,8 +201,13 @@ func (j *claimJob) finish(ended bool, now time.Time, lease issuedClaim, err erro
 	case claimCreate:
 		if err == nil {
 			j.Lease = &lease
-			if !ended && !lease.ExpiresAt.After(now) && j.LastWrite.After(operation.CreatedAt) && j.recent(now) {
-				j.queueCreate(now)
+			if !ended && j.LastWrite.After(operation.CreatedAt) && j.recent(now) {
+				switch {
+				case !lease.ExpiresAt.After(now):
+					j.queueCreate(now)
+				case lease.ExpiresAt.Sub(j.LastWrite) <= claimRenewWindow:
+					j.queue(claimRenew, now)
+				}
 			}
 		}
 	case claimRenew:

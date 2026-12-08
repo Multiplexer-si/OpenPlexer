@@ -67,4 +67,41 @@ func TestClaimRecoveryTransitions(t *testing.T) {
 			t.Fatal("expired receipt did not preserve the prior lease and the newer write")
 		}
 	})
+	t.Run("live receipt preserves a near-expiry write", func(t *testing.T) {
+		for _, test := range []struct {
+			name      string
+			left      time.Duration
+			ended     bool
+			wantRenew bool
+		}{
+			{name: "inside window", left: 107 * time.Second, wantRenew: true},
+			{name: "window boundary", left: 120 * time.Second, wantRenew: true},
+			{name: "outside window at write", left: 121 * time.Second},
+			{name: "ended", left: 107 * time.Second, ended: true},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				job := claimJob{LastWrite: at, Source: source}
+				job.queue(claimCreate, at)
+				key := job.Pending.RequestID
+				job.Pending.Dispatched = true
+				job.finish(false, at, issuedClaim{}, errors.New("missing receipt"))
+				job.LastWrite = issued.ExpiresAt.Add(-test.left)
+				job.WriteSource = ClaimSource{Root: "/checkout/nested", Scope: "."}
+				replayAt := job.LastWrite.Add(time.Second)
+				if !job.prepare(test.ended, replayAt) || job.Pending.RequestID != key {
+					t.Fatal("create replay lost its original key")
+				}
+				job.finish(test.ended, replayAt, issued, nil)
+				if job.Lease == nil || *job.Lease != issued || job.Source != source {
+					t.Fatal("replay did not preserve the original lease and source")
+				}
+				if test.wantRenew && (job.Pending == nil || job.Pending.Type != claimRenew) {
+					t.Fatal("live receipt swallowed the newer near-expiry write")
+				}
+				if !test.wantRenew && job.Pending != nil {
+					t.Fatal("receipt queued work without an open, qualifying write")
+				}
+			})
+		}
+	})
 }
