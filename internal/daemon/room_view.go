@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/multiplexer-si/openplexer/internal/room"
@@ -130,17 +131,26 @@ func (v RoomView) validProjection() bool {
 			return false
 		}
 	}
-	var previous int64
-	for _, row := range v.Conversation {
-		if !validSource(row.Source) || row.Seq <= previous {
+	// The snapshot retains a suffix by sequence, so a later answer to any
+	// retained question is still present here, before read-time filtering.
+	answered := make(map[string]bool)
+	next := v.LastSeq + 1
+	for _, row := range slices.Backward(v.Conversation) {
+		if !validSource(row.Source) || row.Seq >= next {
 			return false
 		}
 		switch row.Kind {
-		case "status", "question", "answer", "blocked", "human":
+		case "question":
+			if row.Answered != answered[row.ID] {
+				return false
+			}
+		case "answer":
+			answered[row.QuestionID] = true
+		case "status", "blocked", "human":
 		default:
 			return false
 		}
-		previous = row.Seq
+		next = row.Seq
 	}
 	for _, row := range v.Removals {
 		if !validSource(row.Source) || row.RemovalSeq <= row.Seq || row.RemovalSeq > v.LastSeq {

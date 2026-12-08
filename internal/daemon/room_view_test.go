@@ -65,6 +65,32 @@ func useViewTestStream(t *testing.T, stream func(*http.Request) *http.Response) 
 	}))
 }
 
+func runViewTestStream(t *testing.T, home string, now time.Time, frames string, resume int64, wantOutput ...int64) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	useViewTestStream(t, func(r *http.Request) *http.Response {
+		if want := fmt.Sprintf("last_seq=%d", resume); r.URL.RawQuery != want {
+			t.Errorf("stream requested %s, want %s", r.URL.RawQuery, want)
+		}
+		return viewTestStream(frames)
+	})
+	last := wantOutput[len(wantOutput)-1]
+	var printed []int64
+	if err := Run(ctx, home, func() time.Time { return now }, func(ev room.Event) error {
+		printed = append(printed, ev.Seq())
+		if ev.Seq() == last {
+			cancel()
+		}
+		return nil
+	}, func(error) {}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(printed, wantOutput) || viewTestCursor(t, home) != last {
+		t.Fatalf("printed %v, want %v and cursor %d", printed, wantOutput, last)
+	}
+}
+
 func viewTestCursor(t *testing.T, home string) int64 {
 	t.Helper()
 	var cursor roomCursor
@@ -256,6 +282,68 @@ func TestRoomViewRebuildsWhenQuestionAnsweredBitIsMissing(t *testing.T) {
 	}
 	if got := rebuilt.OpenQuestions("mem-ana", loadedAt); len(got) != 1 || got[0].ID != "e3" {
 		t.Error("replay did not restore the closed and open questions")
+	}
+}
+
+func TestRoomViewRebuildsWhenQuestionAnsweredBitDisagrees(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		questionSeq  int64
+		answerTarget string
+		answered     bool
+	}{
+		{name: "later answer", questionSeq: 1, answerTarget: "e1", answered: true},
+		{name: "no matching answer", questionSeq: 1, answerTarget: "other"},
+		{name: "earlier answer", questionSeq: 2, answerTarget: "e2"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			home := t.TempDir()
+			serviceTestHome(t, home)
+			enableRoomView(t, home)
+			question := viewTestEvent(t, viewTestRoom, test.questionSeq, "question", `{"text":"review?","addressed_to":"mem-ana","ack_required":true}`)
+			answer := viewTestEvent(t, viewTestRoom, 3-test.questionSeq, "answer", fmt.Sprintf(`{"text":"yes","question_id":%q}`, test.answerTarget))
+			first, second := question, answer
+			if test.questionSeq == 2 {
+				first, second = answer, question
+			}
+			claim := viewTestEvent(t, viewTestRoom, 3, "claim", `{"item":"work","intent":"edit","paths":["src/**"],"ttl_seconds":60}`)
+			frames := viewTestFrame(t, first) + viewTestFrame(t, second) + viewTestFrame(t, claim)
+			runViewTestStream(t, home, loadedAt, frames, 0, 1, 2, 3)
+			original := viewTestSnapshot(t, home)
+			checkQuestions := func(view RoomView) {
+				t.Helper()
+				open := view.OpenQuestions("mem-ana", loadedAt)
+				if test.answered && len(open) != 0 || !test.answered && (len(open) != 1 || open[0].ID != question.ID()) {
+					t.Errorf("view returned %d open questions for answered=%t", len(open), test.answered)
+				}
+			}
+			checkQuestions(original)
+			binding, err := ReadRoomContext(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved := readFile(t, filepath.Join(home, roomViewFile))
+			field := `,"ack_required":true,"answered":%t`
+			corrupt := bytes.Replace(saved, fmt.Appendf(nil, field, test.answered), fmt.Appendf(nil, field, !test.answered), 1)
+			if bytes.Equal(corrupt, saved) {
+				t.Fatal("snapshot did not store the question's answered bit")
+			}
+			if err := writeFile(home, roomViewFile, corrupt); err != nil {
+				t.Fatal(err)
+			}
+			if view, err := ReadRoomView(t.Context(), home, binding, loadedAt); err == nil {
+				t.Errorf("accepted answered=%t and returned %d open questions", !test.answered, len(view.OpenQuestions("mem-ana", loadedAt)))
+			}
+
+			next := viewTestFrame(t, viewTestEvent(t, viewTestRoom, 4, "status", `{"summary":"next"}`))
+			runViewTestStream(t, home, loadedAt, frames+next, 0, 4)
+			rebuilt := viewTestSnapshot(t, home)
+			if rebuilt.ViewID == original.ViewID || rebuilt.LastSeq != 4 {
+				t.Error("restart did not save a fresh view through sequence 4")
+			}
+			checkQuestions(rebuilt)
+		})
 	}
 }
 
