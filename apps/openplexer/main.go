@@ -25,6 +25,7 @@ const usage = `usage:
   openplexer join [--link-stdin] [--project-root <dir>] [--home <dir>] [--install-hook] [--install-service]
   openplexer join --discard-pending [--project-root <dir>]
   openplexer configure [--keys <jwks.json>] [--member <member-id>] [--stale-after-days <days>] [--max-policy-age <duration>]
+  openplexer configure --room-context on|off
   openplexer configure --project-root <dir> [--home <dir>]
   openplexer configure --hub <url> --project <id> --member <id> --keys <jwks.json> --token-file <file>
   openplexer daemon [--quiet]
@@ -154,6 +155,12 @@ func (c command) configure(args []string) int {
 	home := flags.String("home", c.home, "")
 	staleAfterDays := flags.Int("stale-after-days", 0, "")
 	maxPolicyAge := flags.String("max-policy-age", "", "")
+	var roomContext string
+	var roomContextFlags int
+	flags.Func("room-context", "on or off", func(value string) error {
+		roomContext, roomContextFlags = value, roomContextFlags+1
+		return nil
+	})
 	if flags.Parse(args) != nil || flags.NArg() != 0 || flags.NFlag() == 0 {
 		fmt.Fprint(c.stderr, usage)
 		return exitUsage
@@ -179,6 +186,14 @@ func (c command) configure(args []string) int {
 		return c.fail(err)
 	}
 	change := daemon.Settings{MemberID: *member, StaleAfterDays: *staleAfterDays, HubURL: *hub, ProjectID: *project}
+	if roomContextFlags != 0 {
+		if roomContextFlags > 1 || (roomContext != "on" && roomContext != "off") {
+			flags.Usage()
+			return exitUsage
+		}
+		enabled := roomContext == "on"
+		change.RoomContext = &enabled
+	}
 	if settingAge {
 		seconds, ok := parseMaxPolicyAge(*maxPolicyAge)
 		if !ok {
