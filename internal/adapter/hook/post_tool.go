@@ -11,8 +11,23 @@ func (a Agent) PostToolTargets(input []byte, call Call) []WriteTarget {
 	if call.Event != postToolEvent || a.PostSuccess == nil || a.Tools[call.Tool] == nil {
 		return nil
 	}
-	var fields map[string]jsontext.Value
-	if json.Unmarshal(input, &fields) != nil || !a.PostSuccess(call, fields["tool_response"]) {
+	// These are the fields in the recorded Codex PostToolUse envelope.
+	var fields struct {
+		Session        string         `json:"session_id"`
+		Turn           string         `json:"turn_id"`
+		AgentID        string         `json:"agent_id"`
+		AgentType      string         `json:"agent_type"`
+		Transcript     string         `json:"transcript_path"`
+		Cwd            string         `json:"cwd"`
+		Event          string         `json:"hook_event_name"`
+		Model          string         `json:"model"`
+		PermissionMode string         `json:"permission_mode"`
+		Tool           string         `json:"tool_name"`
+		ToolID         string         `json:"tool_use_id"`
+		ToolInput      jsontext.Value `json:"tool_input"`
+		ToolResponse   jsontext.Value `json:"tool_response"`
+	}
+	if json.Unmarshal(input, &fields, json.RejectUnknownMembers(true)) != nil || !a.PostSuccess(call, fields.ToolResponse) {
 		return nil
 	}
 	call.ProjectHome = true

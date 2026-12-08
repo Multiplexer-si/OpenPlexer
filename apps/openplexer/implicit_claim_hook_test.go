@@ -11,6 +11,45 @@ import (
 	"github.com/multiplexer-si/openplexer/internal/projects"
 )
 
+const codexClaimSummary = "Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\n"
+
+func TestClaimHookRejectsAmbiguousCodexResults(t *testing.T) {
+	const add = "*** Begin Patch\n*** Add File: intended\n+local\n*** End Patch"
+	const move = "*** Begin Patch\n*** Update File: old\n*** Move to: new\n@@\n-old\n+new\n*** End Patch"
+	for _, test := range []struct{ name, patch, summary string }{
+		{"different path", add, "A different-file\n"},
+		{"wrong operation", add, "D intended\n"},
+		{"different spelling", add, "A ./intended\n"},
+		{"ambiguous whitespace", strings.Replace(add, "File: intended", "File:  intended", 1), "A intended\n"},
+		{"extra summary entry", add, "A intended\nM extra\n"},
+		{"duplicate summary entry", add, "A intended\nA intended\n"},
+		{"missing patch entry", strings.Replace(add, "*** End Patch", "*** Delete File: other\n*** End Patch", 1), "A intended\n"},
+		{"move source instead of destination", move, "M old\n"},
+		{"explicit environment", strings.Replace(add, "*** Add File", "*** Environment ID: remote\n*** Add File", 1), "A intended\n"},
+		{"wrapped explicit environment", "<<'EOF'\n" + strings.Replace(add, "*** Add File", "*** Environment ID: remote\n*** Add File", 1) + "\nEOF", "A intended\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c, _, home, _, cwd := claimHookFixture(t, "codex")
+			c.stdin = claimHookPayload(t, cwd, "session", "PostToolUse", "apply_patch", map[string]string{"command": test.patch}, codexClaimSummary+test.summary)
+			c.must(exitOK, "hook", "codex", "post-tool", "--project-home")
+			if _, err := os.Stat(filepath.Join(home, "room-claims")); !os.IsNotExist(err) {
+				t.Fatal("ambiguous Codex result queued a local claim")
+			}
+		})
+	}
+}
+
+func TestClaimHookRejectsUnknownCodexFields(t *testing.T) {
+	c, _, home, _, cwd := claimHookFixture(t, "codex")
+	const patch = "*** Begin Patch\n*** Add File: intended\n+local\n*** End Patch"
+	c.stdin = claimHookPayload(t, cwd, "session", "PostToolUse", "apply_patch", map[string]string{"command": patch}, codexClaimSummary+"A intended\n")
+	c.stdin = `{"executor":"remote",` + c.stdin[1:]
+	c.must(exitOK, "hook", "codex", "post-tool", "--project-home")
+	if _, err := os.Stat(filepath.Join(home, "room-claims")); !os.IsNotExist(err) {
+		t.Fatal("Codex hook input with an unknown executor field queued a claim")
+	}
+}
+
 func TestClaimHookInstallAndRemove(t *testing.T) {
 	for _, vendor := range []string{"claude-code", "codex"} {
 		t.Run(vendor, func(t *testing.T) {

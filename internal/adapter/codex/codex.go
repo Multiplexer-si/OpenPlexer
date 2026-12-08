@@ -33,11 +33,11 @@ func applyPatch(call hook.Call) (hook.Effect, error) {
 		return hook.Effect{}, err
 	}
 	if call.ProjectHome {
-		targets, ok := patchTargets(text)
+		patch, ok := parsePatch(text)
 		if !ok {
 			return hook.Effect{}, errUnreadablePatch
 		}
-		return hook.Effect{Targets: targets}, nil
+		return hook.Effect{Targets: patch.targets}, nil
 	}
 	paths, ok := ParsePatch(text)
 	if !ok {
