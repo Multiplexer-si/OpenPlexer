@@ -3,6 +3,7 @@ package room
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,7 +22,7 @@ func TestRoomDisplayFiltersAtProjectionAndRender(t *testing.T) {
 		"body": map[string]any{
 			"title": longSecret, "detail": "summary\nreturn value", "scope": "Src/",
 			"supersedes": secret, "decision_id": "in-force-alias", "status": "in_force",
-			"scope_paths": []string{"./Src//**", "Src/File.go", "src/[a-z].go", "src/[z-a].go", "src/../x", "/root", secret},
+			"scope_paths": []string{"./Src//**", "Src/File.go", "src/[a-z].go", "src/[z-a].go", "src/../x", "/root", "./=notes*", "./return notes*", secret},
 			"flagged":     true, "nested": map[string]string{"text": longSecret}, "member": "forged",
 		},
 	})
@@ -44,13 +45,32 @@ func TestRoomDisplayFiltersAtProjectionAndRender(t *testing.T) {
 	// Simulate an older view with unfiltered fields. The renderer must recheck them.
 	row.Body["title"], row.Body["supersedes"], row.Session = longSecret, secret, secret
 	row.Body["detail"] = map[string]any{"text": "forged"}
-	row.Body["scope_paths"] = []any{"Src/File.go", secret}
+	row.Body["scope_paths"] = []any{"Src/File.go", "./=notes*", "./return notes*", secret}
 	row.Body["status"] = "confirmed"
 	row.Body["Title"] = "wrong case"
 	frame := FrameRoom([]DisplayRow{row}, FrameOptions{LastSeq: 4, Budget: FullRoomBudget})
 	want := `> {"kind":"decision","seq":4,"id":"d","member":"[omitted]","session":"[omitted]","title":"[omitted]","scope":"Src/","decision_id":"in-force-alias","scope_paths":["Src/File.go"]}` + "\n"
 	if !strings.Contains(frame.Text(), want) || strings.Contains(frame.Text(), secret) {
 		t.Error("render did not recheck the saved display fields")
+	}
+}
+
+func TestRoomDisplayFiltersFullPaths(t *testing.T) {
+	ev, err := ParseEvent([]byte(`{"id":"e","seq":2,"mission":"repo","type":"status","agent":{"id":"m/s","vendor":"codex"},"on_behalf_of":"m","at":"now","body":{"summary":"Available","files":["./=notes","./return notes","./Src//Keep.go"]}}`))
+	if err != nil {
+		t.Fatal("invalid status fixture")
+	}
+	row, ok := DisplayEvent(ev, time.Time{})
+	if !ok || !reflect.DeepEqual(row.Body["files"], []string{"Src/Keep.go"}) {
+		t.Error("projection retained a path flagged before or after normalization")
+	}
+
+	// Recheck a saved row whose path entries still use their original spelling.
+	row = displayTestRow("status")
+	row.Body = ev.body
+	frame := FrameRoom([]DisplayRow{row}, FrameOptions{LastSeq: 2, Budget: FullRoomBudget})
+	if !strings.Contains(frame.Text(), `"files":["Src/Keep.go"]`) {
+		t.Error("frame did not render only the safe path in normalized form")
 	}
 }
 
@@ -204,6 +224,25 @@ func TestRoomDisplayLineAndBlockBudgets(t *testing.T) {
 	options.Budget--
 	if frame := FrameRoom(rows, options); frame.Text() != "" || len(frame.Included) > 0 {
 		t.Error("frame partially emitted its delimiters")
+	}
+}
+
+func TestRoomDisplayMinIntBudget(t *testing.T) {
+	rows := []DisplayRow{displayTestRow("status")}
+	for _, multiHome := range []bool{false, true} {
+		frame := FrameRoom(rows, FrameOptions{LastSeq: 2, Budget: math.MinInt, MultiHome: multiHome})
+		if frame.Text() != "" || len(frame.Included) != 0 {
+			t.Errorf("minimum budget emitted %d bytes and %d rows with multi-home set to %t", len(frame.Text()), len(frame.Included), multiHome)
+		}
+	}
+}
+
+func TestRoomDisplayEscapesGraphemeJoinerAndEmojiSelector(t *testing.T) {
+	row := displayTestRow("status")
+	row.Body = map[string]any{"summary": "Cafe\u0301\u034f and \u2764\ufe0f"}
+	frame := FrameRoom([]DisplayRow{row}, FrameOptions{LastSeq: 2, Budget: FullRoomBudget})
+	if !strings.Contains(frame.Text(), "\"summary\":\"Cafe\u0301\\u034f and \u2764\\ufe0f\"") {
+		t.Error("frame did not escape the grapheme joiner and emoji selector")
 	}
 }
 

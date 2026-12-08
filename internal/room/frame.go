@@ -53,10 +53,11 @@ func FrameRoom(rows []DisplayRow, options FrameOptions) DisplayFrame {
 		header = roomFrameHeader + "Room views for this tool call.\n"
 		budget = min(budget, DeltaRoomBudget)
 	}
-	remaining := budget - len(header) - len(roomFrameFooter)
-	if remaining < 0 {
+	overhead := len(header) + len(roomFrameFooter)
+	if budget < overhead {
 		return frame
 	}
+	remaining := budget - overhead
 	var out strings.Builder
 	out.WriteString(header)
 	for i, candidate := range rows {
@@ -241,6 +242,7 @@ func writeDisplayString(out *strings.Builder, text string) {
 			out.WriteByte('\\')
 			out.WriteRune(r)
 		case r == '`' || r == '<' || r == '>' || r == '&' ||
+			r == '\u034f' || r == '\ufe0f' ||
 			r == '\u2028' || r == '\u2029' || unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
 			if r <= 0xffff {
 				writeUnicodeEscape(out, r)

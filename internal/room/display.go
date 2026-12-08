@@ -120,6 +120,9 @@ func DisplayMatchKey(id string) string {
 // NormalizeDisplayPath checks and normalizes a whole repository-relative path.
 // With patterns enabled, a glob must also be readable in the Room dialect.
 func NormalizeDisplayPath(path string, patterns bool) (string, bool) {
+	if UnsafeText(path) {
+		return "", false
+	}
 	path = policy.NormalizeGlob(path)
 	if !SafeRelativePath(path) {
 		return "", false
