@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,11 +12,63 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/multiplexer-si/openplexer/internal/projects"
 )
 
 type claimTransport func(*http.Request) (*http.Response, error)
 
 func (send claimTransport) RoundTrip(r *http.Request) (*http.Response, error) { return send(r) }
+
+func TestClaimSessionEndSurvivesRegistryContention(t *testing.T) {
+	home, user := t.TempDir(), t.TempDir()
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	if err := writeJSON(home, configFile, map[string]any{
+		"hub_url": "https://hub.example", "project_id": "demo", "member_id": "ana",
+		"token": strings.Repeat("A", 43), "room_context": true, "room_context_epoch": "epoch",
+	}); err != nil {
+		t.Fatal("could not seed hub home")
+	}
+	binding, err := ReadClaimBinding(home)
+	if err != nil {
+		t.Fatal("could not read the claim binding")
+	}
+	ctx := t.Context()
+	queue := func(path string) error {
+		return QueueImplicitClaims(ctx, user, "codex", "session", binding,
+			ClaimSource{Root: user, Scope: "."}, []string{path}, now)
+	}
+	if err := queue("unsent.go"); err != nil {
+		t.Fatal("could not queue initial write")
+	}
+	var endErr error
+	if err := projects.WithSessionRegistry(ctx, user, func(string) error {
+		endCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer cancel()
+		endErr = EndClaimSession(endCtx, user, "codex", "session")
+		return nil
+	}); err != nil {
+		t.Fatal("could not hold the registry lock")
+	}
+	old := hubHTTP
+	t.Cleanup(func() { hubHTTP = old })
+	hubHTTP = &http.Client{Transport: claimTransport(func(*http.Request) (*http.Response, error) {
+		t.Error("daemon tried to dispatch an unsent create after SessionEnd")
+		return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
+	})}
+	if err := flushClaims(ctx, home, user, func() time.Time { return now }); err != nil {
+		t.Fatal("could not drain the claim outbox")
+	}
+	if endErr != nil {
+		t.Errorf("SessionEnd returned without durably recording the end: %v", endErr)
+	}
+	if err := queue("later.go"); err != nil {
+		t.Fatal("could not check later writes")
+	}
+	if entries, err := os.ReadDir(filepath.Join(home, claimDir)); err != nil || len(entries) != 0 {
+		t.Fatal("ended session left queued work after drain and a later write")
+	}
+}
 
 func TestImplicitClaimLifecycle(t *testing.T) {
 	home, user := t.TempDir(), t.TempDir()

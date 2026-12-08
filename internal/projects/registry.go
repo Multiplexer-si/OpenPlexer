@@ -17,6 +17,9 @@ import (
 // ErrUnregistered means that no registered root contains the path.
 var ErrUnregistered = errors.New("no registered checkout contains the path")
 
+// SessionEndDirectory holds pending session ends alongside the registry.
+const SessionEndDirectory = "room-claim-ends"
+
 type Project struct {
 	Root string
 	Home string
@@ -249,20 +252,46 @@ func WithSessionRegistry(ctx context.Context, userHome string, apply func(string
 	})
 }
 
+// WithSessionEnds serializes end requests independently of registry updates.
+func WithSessionEnds(ctx context.Context, userHome string, apply func(string) error) error {
+	dir, err := registryDir(userHome)
+	if err != nil {
+		return err
+	}
+	if _, err := preparePrivateDirectory(dir); err != nil {
+		return err
+	}
+	return withDirectoryLock(ctx, filepath.Join(dir, SessionEndDirectory), func(dir string, _ fs.FileInfo) error {
+		return apply(dir)
+	})
+}
+
 func withRegistryDirectory(ctx context.Context, userHome string, apply func(string, fs.FileInfo) error) error {
 	dir, err := registryDir(userHome)
 	if err != nil {
 		return err
 	}
+	return withDirectoryLock(ctx, dir, apply)
+}
+
+func preparePrivateDirectory(dir string) (fs.FileInfo, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return nil, err
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !info.IsDir() || !ownedWithMode(info, 0o022) {
-		return errors.New("the project registry directory must be writable only by its owner")
+		return nil, errors.New("the project registry directory must be writable only by its owner")
+	}
+	return info, nil
+}
+
+func withDirectoryLock(ctx context.Context, dir string, apply func(string, fs.FileInfo) error) error {
+	info, err := preparePrivateDirectory(dir)
+	if err != nil {
+		return err
 	}
 	lock, err := os.Open(dir)
 	if err != nil {

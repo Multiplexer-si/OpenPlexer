@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -143,12 +144,32 @@ func readClaimState(path string, into any) error {
 
 func readClaimSession(dir, vendor, session string) (claimSession, string, error) {
 	name := tupleName(vendor, session)
+	records := filepath.Join(dir, "room-claim-sessions")
 	var record claimSession
-	err := readClaimState(filepath.Join(dir, "room-claim-sessions", name), &record)
-	if errors.Is(err, fs.ErrNotExist) {
-		err = nil
+	if err := readClaimState(filepath.Join(records, name), &record); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return record, name, err
 	}
-	return record, name, err
+	// The caller holds the registry lock. Once the end is in the session
+	// record, a concurrent copy of the same end request is redundant.
+	path := filepath.Join(dir, projects.SessionEndDirectory, name)
+	var ended bool
+	if err := readClaimState(path, &ended); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return record, name, nil
+		}
+		return record, name, err
+	}
+	if !ended {
+		return record, name, errors.New("invalid local session end")
+	}
+	if !record.Ended {
+		record.Ended = true
+		if err := writeJSON(records, name, record); err != nil {
+			return record, name, err
+		}
+	}
+	_ = os.Remove(path)
+	return record, name, nil
 }
 
 // QueueImplicitClaims records successful writes under the registry and home
@@ -167,10 +188,6 @@ func QueueImplicitClaims(ctx context.Context, user, vendor, session string, bind
 		return nil
 	}
 	return projects.WithSessionRegistry(ctx, user, func(dir string) error {
-		record, name, err := readClaimSession(dir, vendor, session)
-		if err != nil || record.Ended {
-			return err
-		}
 		unlock, err := lockHomeFile(ctx, binding.Home, lockFile)
 		if err != nil {
 			return err
@@ -178,6 +195,10 @@ func QueueImplicitClaims(ctx context.Context, user, vendor, session string, bind
 		defer unlock()
 		current, err := ReadClaimBinding(binding.Home)
 		if err != nil || current != binding {
+			return err
+		}
+		record, name, err := readClaimSession(dir, vendor, session)
+		if err != nil || record.Ended {
 			return err
 		}
 		if !slices.Contains(record.Homes, binding.Home) {
@@ -259,12 +280,19 @@ func EndClaimSession(ctx context.Context, user, vendor, session string) error {
 	if !claimIdentity(vendor, session) {
 		return nil
 	}
-	return projects.WithSessionRegistry(ctx, user, func(dir string) error {
-		record, name, err := readClaimSession(dir, vendor, session)
-		if err != nil || record.Ended {
-			return err
-		}
-		record.Ended = true
-		return writeJSON(filepath.Join(dir, "room-claim-sessions"), name, record)
+	name := tupleName(vendor, session)
+	if err := projects.WithSessionEnds(ctx, user, func(dir string) error {
+		return writeJSON(dir, name, true)
+	}); err != nil {
+		return err
+	}
+	// A contended registry can merge the durable end on its next access.
+	err := projects.WithSessionRegistry(ctx, user, func(dir string) error {
+		_, _, err := readClaimSession(dir, vendor, session)
+		return err
 	})
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return nil
+	}
+	return err
 }
