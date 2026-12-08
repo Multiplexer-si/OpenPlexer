@@ -550,6 +550,45 @@ func TestRoomViewStoresLargestV1ClaimExpiry(t *testing.T) {
 	}
 }
 
+func TestRoomViewPreservesDecisionTimeOutsideFourDigitUTCYears(t *testing.T) {
+	for _, wireAt := range []string{"9999-12-31T23:59:59.123456789-01:00", "0000-01-01T00:00:00.123456789+01:00"} {
+		t.Run(wireAt, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			home := t.TempDir()
+			serviceTestHome(t, home)
+			enableRoomView(t, home)
+			ev, err := room.ParseEvent([]byte(fmt.Sprintf(`{"seq":1,"id":"decision","mission":%q,"type":"decision","agent":{"id":"mem-ana/s1","vendor":"codex"},"on_behalf_of":"mem-ana","at":%q,"body":{"title":"choice","detail":"settled"}}`, viewTestRoom, wireAt)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantAt, err := time.Parse(time.RFC3339Nano, wireAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replayed := room.DecisionsInForce([]room.ReceivedEvent{{Event: ev, ReceivedAt: loadedAt}})
+			if len(replayed) != 1 || replayed[0].At != wantAt.UTC() {
+				t.Fatal("replay did not preserve the event time in UTC")
+			}
+			useViewTestStream(t, func(*http.Request) *http.Response { return viewTestStream(viewTestFrame(t, ev)) })
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			if err := Run(ctx, home, func() time.Time { return loadedAt }, func(room.Event) error {
+				cancel()
+				return nil
+			}, func(error) {}); err != nil {
+				t.Fatal(err)
+			}
+			view := viewTestSnapshot(t, home)
+			if len(view.Decisions) != 1 {
+				t.Fatal("snapshot must contain the decision")
+			}
+			if got, want := view.Decisions[0].At, replayed[0].At; got != want {
+				t.Errorf("stored time = %v, want %v from replay", got, want)
+			}
+		})
+	}
+}
+
 func TestRoomContextOffResumesOnlyItsForegroundCursor(t *testing.T) {
 	for _, bind := range []bool{true, false} {
 		t.Run(fmt.Sprint(bind), func(t *testing.T) {

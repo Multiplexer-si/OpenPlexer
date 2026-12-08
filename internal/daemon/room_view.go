@@ -8,7 +8,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"github.com/multiplexer-si/openplexer/internal/room"
@@ -46,14 +45,20 @@ func openRoomView(home string) (*os.File, error) {
 	return os.Open(path)
 }
 
-// A v1 TTL can put an expiry beyond year 9999. Keep normal timestamps
-// in UTC RFC 3339 and use exact Unix milliseconds outside that range.
+// UTC conversion and v1 TTLs can put times outside RFC 3339's year range.
+// Store the seconds and nanoseconds separately to keep the exact time.
+type roomViewUnixTime struct {
+	Seconds     *int64 `json:"unix_seconds"`
+	Nanoseconds *int   `json:"nanoseconds"`
+}
+
 var roomViewMarshal = jsonv2.WithMarshalers(jsonv2.MarshalFunc(func(at time.Time) ([]byte, error) {
 	at = at.UTC()
 	if at.Year() >= 0 && at.Year() <= 9999 {
 		return at.MarshalJSON()
 	}
-	return strconv.AppendInt(nil, at.UnixMilli(), 10), nil
+	sec, nsec := at.Unix(), at.Nanosecond()
+	return jsonv2.Marshal(roomViewUnixTime{Seconds: &sec, Nanoseconds: &nsec})
 }))
 
 var roomViewUnmarshal = jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(
@@ -65,11 +70,13 @@ var roomViewUnmarshal = jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(
 			*at = at.UTC()
 			return nil
 		}
-		ms, err := strconv.ParseInt(string(data), 10, 64)
-		if err != nil {
+		// Old integer milliseconds may have lost precision. Replay those views.
+		var stored roomViewUnixTime
+		if err := jsonv2.Unmarshal(data, &stored, jsonv2.RejectUnknownMembers(true)); err != nil ||
+			stored.Seconds == nil || stored.Nanoseconds == nil || *stored.Nanoseconds < 0 || *stored.Nanoseconds >= 1e9 {
 			return errRoomViewUnavailable
 		}
-		*at = time.UnixMilli(ms).UTC()
+		*at = time.Unix(*stored.Seconds, int64(*stored.Nanoseconds)).UTC()
 		if at.Year() >= 0 && at.Year() <= 9999 {
 			return errRoomViewUnavailable
 		}
