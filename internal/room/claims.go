@@ -29,6 +29,11 @@ type ClaimRow struct {
 	parent     string
 }
 
+// StreamExpiry derives the millisecond expiry from the resolved event time.
+func (c ClaimRow) StreamExpiry() time.Time {
+	return time.UnixMilli(c.At.UnixMilli() + c.TTLSeconds*1000).UTC()
+}
+
 func reduceClaim(claims []ClaimRow, ev Event, source Source) ([]ClaimRow, *ClaimRow) {
 	switch body := ev.Body().(type) {
 	case *Claim:
@@ -39,8 +44,8 @@ func reduceClaim(claims []ClaimRow, ev Event, source Source) ([]ClaimRow, *Claim
 		claim := ClaimRow{
 			Source: source, ClaimID: id, Item: body.Item, Intent: body.Intent, Paths: body.Paths,
 			TTLSeconds: body.TTLSeconds, parent: ev.agent.Parent,
-			ExpiresAt: time.UnixMilli(source.At.UnixMilli() + body.TTLSeconds*1000).UTC(),
 		}
+		claim.ExpiresAt = claim.StreamExpiry()
 		if mode, _ := ev.body["mode"].(string); mode == "shared" || mode == "exclusive" {
 			claim.Mode = mode
 		}

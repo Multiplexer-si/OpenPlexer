@@ -30,8 +30,13 @@ func enableRoomView(t *testing.T, home string) {
 
 func viewTestEvent(t *testing.T, project string, seq int64, kind, body string) room.Event {
 	t.Helper()
-	raw := fmt.Sprintf(`{"seq":%d,"id":"e%d","mission":%q,"type":%q,"agent":{"id":"mem-ana/s1","vendor":"codex"},"on_behalf_of":"mem-ana","at":"invalid","body":%s}`,
-		seq, seq, project, kind, body)
+	return viewTestEventAt(t, project, seq, kind, "invalid", body)
+}
+
+func viewTestEventAt(t *testing.T, project string, seq int64, kind, wireAt, body string) room.Event {
+	t.Helper()
+	raw := fmt.Sprintf(`{"seq":%d,"id":"e%d","mission":%q,"type":%q,"agent":{"id":"mem-ana/s1","vendor":"codex"},"on_behalf_of":"mem-ana","at":%q,"body":%s}`,
+		seq, seq, project, kind, wireAt, body)
 	ev, err := room.ParseEvent([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
@@ -635,6 +640,64 @@ func TestRoomViewStoresLargestV1ClaimExpiry(t *testing.T) {
 	expiry := loadedAt.UnixMilli() + 9007199254740991*1000
 	if len(view.Claims) != 1 || view.Claims[0].ExpiresAt.UnixMilli() != expiry {
 		t.Fatal("stored view lost the largest valid v1 claim expiry")
+	}
+}
+
+func TestRoomViewRebuildsWhenClaimExpiryDisagrees(t *testing.T) {
+	for _, test := range []struct {
+		name, wireAt, stored, corrupt string
+		expiresAt                     time.Time
+	}{
+		{
+			name: "wire time crossing into UTC year 10000", wireAt: "9999-12-31T22:59:59.123456789-01:00",
+			stored: `"nanoseconds":123000000`, corrupt: `"nanoseconds":123000001`,
+			expiresAt: time.Date(10000, 1, 1, 0, 0, 0, 123000000, time.UTC),
+		},
+		{
+			name: "arrival fallback", wireAt: "invalid",
+			stored: `"expires_at":"2026-01-15T12:00:01.123Z"`, corrupt: `"expires_at":"2026-01-15T12:00:01.123000001Z"`,
+			expiresAt: loadedAt.Add(time.Second + 123*time.Millisecond),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			home := t.TempDir()
+			serviceTestHome(t, home)
+			enableRoomView(t, home)
+			arrival := loadedAt.Add(123456789 * time.Nanosecond)
+			claim := viewTestEventAt(t, viewTestRoom, 1, "claim", test.wireAt, `{"item":"work","intent":"edit","paths":["src/**"],"ttl_seconds":1}`)
+			frame := viewTestFrame(t, claim)
+			runViewTestStream(t, home, arrival, frame, 0, 1)
+			binding, err := ReadRoomContext(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			intact, err := ReadRoomView(t.Context(), home, binding, test.expiresAt.Add(-time.Nanosecond))
+			if err != nil || len(intact.Claims) != 1 || !intact.Claims[0].ExpiresAt.Equal(test.expiresAt) {
+				t.Fatal("intact view did not return the claim just before its expected expiry")
+			}
+			if expired, err := ReadRoomView(t.Context(), home, binding, test.expiresAt); err != nil || len(expired.Claims) != 0 {
+				t.Fatal("intact view did not hide the claim at exact expiry")
+			}
+			saved := readFile(t, filepath.Join(home, roomViewFile))
+			corrupt := bytes.Replace(saved, []byte(test.stored), []byte(test.corrupt), 1)
+			if bytes.Equal(corrupt, saved) {
+				t.Fatal("snapshot did not store the expected claim expiry")
+			}
+			if err := writeFile(home, roomViewFile, corrupt); err != nil {
+				t.Fatal(err)
+			}
+			if view, err := ReadRoomView(t.Context(), home, binding, test.expiresAt); err == nil {
+				t.Errorf("accepted a one-nanosecond expiry mismatch and returned %d claims at exact expiry", len(view.Claims))
+			}
+
+			next := viewTestFrame(t, viewTestEvent(t, viewTestRoom, 2, "status", `{"summary":"next"}`))
+			runViewTestStream(t, home, arrival, frame+next, 0, 2)
+			rebuilt, err := ReadRoomView(t.Context(), home, binding, test.expiresAt)
+			if err != nil || rebuilt.ViewID == intact.ViewID || rebuilt.LastSeq != 2 || len(rebuilt.Claims) != 0 {
+				t.Error("restart did not save a fresh view through sequence 2 with the claim expired")
+			}
+		})
 	}
 }
 

@@ -127,7 +127,7 @@ func (v RoomView) validProjection() bool {
 	}
 	for _, row := range v.Claims {
 		if !validSource(row.Source) || row.TTLSeconds <= 0 || row.TTLSeconds > 1<<53-1 || row.Paths == nil ||
-			row.ExpiresAt.UnixMilli() != row.At.UnixMilli()+row.TTLSeconds*1000 {
+			!row.ExpiresAt.Equal(row.StreamExpiry()) {
 			return false
 		}
 	}
