@@ -1,0 +1,531 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/multiplexer-si/openplexer/internal/policy"
+	"github.com/multiplexer-si/openplexer/internal/room"
+)
+
+const viewTestRoom = "prj-shop"
+
+func enableRoomView(t *testing.T, home string) {
+	t.Helper()
+	on := true
+	configure(t, home, Settings{RoomContext: &on})
+}
+
+func viewTestEvent(t *testing.T, project string, seq int64, kind, body string) room.Event {
+	t.Helper()
+	raw := fmt.Sprintf(`{"seq":%d,"id":"e%d","mission":%q,"type":%q,"agent":{"id":"mem-ana/s1","vendor":"codex"},"on_behalf_of":"mem-ana","at":"invalid","body":%s}`,
+		seq, seq, project, kind, body)
+	ev, err := room.ParseEvent([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ev
+}
+
+func viewTestFrame(t *testing.T, ev room.Event) string {
+	t.Helper()
+	data, err := json.Marshal(room.EventMessage(ev))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data) + "\n"
+}
+
+func viewTestStream(frames string) *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {roomStreamType}},
+		Body: io.NopCloser(strings.NewReader(frames)),
+	}
+}
+
+func useViewTestStream(t *testing.T, stream func(*http.Request) *http.Response) {
+	t.Helper()
+	useHubTransport(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/stream") {
+			return stream(r), nil
+		}
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+	}))
+}
+
+func viewTestCursor(t *testing.T, home string) int64 {
+	t.Helper()
+	var cursor roomCursor
+	decode(t, readFile(t, filepath.Join(home, roomCursorFile)), &cursor)
+	return cursor.LastSeq
+}
+
+func viewTestSnapshot(t *testing.T, home string) RoomView {
+	t.Helper()
+	binding, err := ReadRoomContext(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := ReadRoomView(t.Context(), home, binding, loadedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return view
+}
+
+func TestRoomViewRebuildMatchesReplay(t *testing.T) {
+	for _, start := range []string{"missing", "corrupt", "wrong epoch"} {
+		t.Run(start, func(t *testing.T) {
+			home := t.TempDir()
+			serviceTestHome(t, home)
+			enableRoomView(t, home)
+			if err := writeJSON(home, roomCursorFile, roomCursor{LastSeq: 5}); err != nil {
+				t.Fatal(err)
+			}
+			switch start {
+			case "corrupt":
+				if err := writeFile(home, "room-view.json", []byte("{")); err != nil {
+					t.Fatal(err)
+				}
+			case "wrong epoch":
+				if err := writeJSON(home, "room-view.json", map[string]any{
+					"version": 1, "epoch": "old", "room": viewTestRoom, "view_id": "old",
+					"last_seq": 5, "saved_at": loadedAt, "decisions": []any{}, "claims": []any{},
+					"conversation": []any{}, "removals": []any{},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			old := viewTestEvent(t, viewTestRoom, 1, "decision", `{"title":"old","detail":"prior"}`)
+			claim := viewTestEvent(t, viewTestRoom, 4, "claim", `{"ttl_seconds":3600,"item":"auth","intent":"edit","paths":["auth/**"],"implicit":true}`)
+			newDecision := viewTestEvent(t, viewTestRoom, 7, "decision", `{"title":"new","detail":"replacement","supersedes":"e1"}`)
+			foreign := viewTestEvent(t, "other", 20, "human", `{"text":"other Room"}`)
+			skip := strings.Replace(viewTestFrame(t, viewTestEvent(t, viewTestRoom, 5, "human", `{"text":"skip"}`)), `"type":"human"`, `"type":"unrecognized"`, 1)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			useViewTestStream(t, func(r *http.Request) *http.Response {
+				if r.URL.RawQuery != "last_seq=0" {
+					t.Errorf("rebuild requested %s, want sequence zero", r.URL.RawQuery)
+					cancel()
+				}
+				return viewTestStream(viewTestFrame(t, foreign) + viewTestFrame(t, old) + viewTestFrame(t, old) + viewTestFrame(t, claim) +
+					skip + viewTestFrame(t, newDecision))
+			})
+			var printed []int64
+			err := Run(ctx, home, func() time.Time { return loadedAt }, func(ev room.Event) error {
+				printed = append(printed, ev.Seq())
+				if got := viewTestCursor(t, home); got != 5 {
+					t.Errorf("foreground cursor during output = %d, want 5", got)
+				}
+				if ev.Seq() == 7 {
+					view := viewTestSnapshot(t, home)
+					if view.LastSeq != 5 {
+						t.Errorf("replay prefix through %d, want 5 with counted skip", view.LastSeq)
+					}
+					cancel()
+				}
+				return nil
+			}, func(error) {})
+			if err != nil || !slices.Equal(printed, []int64{7}) || viewTestCursor(t, home) != 7 {
+				t.Fatalf("run = %v, printed %v, want only sequence 7", err, printed)
+			}
+			view := viewTestSnapshot(t, home)
+			want := room.Projection{}
+			for _, event := range []room.Event{old, claim} {
+				want.Apply(room.ReceivedEvent{Event: event, ReceivedAt: loadedAt})
+			}
+			want.Advance(5)
+			want.Apply(room.ReceivedEvent{Event: newDecision, ReceivedAt: loadedAt})
+			binding, err := ReadRoomContext(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file, err := openRoomView(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := decodeRoomView(file, binding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, gotErr := jsonv2.Marshal(saved.Projection)
+			expected, wantErr := jsonv2.Marshal(want)
+			if gotErr != nil || wantErr != nil || !bytes.Equal(got, expected) || view.ViewID == "" || view.ViewID == "old" {
+				t.Fatal("stored view differs from replay")
+			}
+			stat, err := os.Stat(filepath.Join(home, "room-view.json"))
+			if err != nil || stat.Mode().Perm() != 0o600 {
+				t.Fatal("snapshot must be private")
+			}
+
+			ctx, cancel = context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			useViewTestStream(t, func(r *http.Request) *http.Response {
+				if r.URL.RawQuery != "last_seq=7" {
+					t.Errorf("saved projection resumed from %s", r.URL.RawQuery)
+				}
+				cancel()
+				return viewTestStream("")
+			})
+			if err := Run(ctx, home, time.Now, nil, func(error) {}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestRoomViewRestartsAtCommitBoundaries(t *testing.T) {
+	for _, cut := range []string{"foreground output", "cursor rename", "view rename"} {
+		t.Run(cut, func(t *testing.T) {
+			home := t.TempDir()
+			serviceTestHome(t, home)
+			enableRoomView(t, home)
+			if err := writeJSON(home, roomCursorFile, roomCursor{LastSeq: 1}); err != nil {
+				t.Fatal(err)
+			}
+			first := viewTestEvent(t, viewTestRoom, 1, "decision", `{"title":"old","detail":"prior"}`)
+			second := viewTestEvent(t, viewTestRoom, 2, "decision", `{"title":"new","detail":"replacement","supersedes":"e1"}`)
+			third := viewTestEvent(t, viewTestRoom, 3, "decision", `{"title":"last","detail":"latest"}`)
+			failure := errors.New("foreground output unavailable")
+			blockedName := map[string]string{"cursor rename": roomCursorFile, "view rename": "room-view.json"}[cut]
+			blocked := filepath.Join(home, blockedName)
+			firstAndSecond := viewTestFrame(t, first) + viewTestFrame(t, second)
+			useViewTestStream(t, func(r *http.Request) *http.Response {
+				return viewTestStream(firstAndSecond)
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			err := Run(ctx, home, func() time.Time { return loadedAt }, func(ev room.Event) error {
+				if ev.Seq() != 2 {
+					return fmt.Errorf("printed replay sequence %d", ev.Seq())
+				}
+				if cut == "foreground output" {
+					return failure
+				}
+				if err := os.Rename(blocked, blocked+".previous"); err != nil {
+					return err
+				}
+				return os.Mkdir(blocked, 0o700)
+			}, func(error) {})
+			var local *deliveryError
+			if !errors.As(err, &local) || cut == "foreground output" && local.error != failure {
+				t.Fatalf("receive loop should stop on %s, got %v", cut, err)
+			}
+			if blockedName != "" {
+				if err := os.Remove(blocked); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(blocked+".previous", blocked); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantCursor := int64(1)
+			wantPrinted := []int64{2, 3}
+			if cut == "view rename" {
+				wantCursor = 2
+				wantPrinted = []int64{3}
+			}
+			if got := viewTestCursor(t, home); got != wantCursor {
+				t.Fatalf("cursor after %s = %d, want %d", cut, got, wantCursor)
+			}
+			if view := viewTestSnapshot(t, home); view.LastSeq != 1 || len(view.Decisions) != 1 || view.Decisions[0].ID != "e1" {
+				t.Fatal("partially advanced snapshot replaced the prior prefix")
+			}
+			ctx, cancel = context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			useViewTestStream(t, func(r *http.Request) *http.Response {
+				if r.URL.RawQuery != "last_seq=1" {
+					t.Errorf("restart requested %s, want prior view sequence", r.URL.RawQuery)
+				}
+				return viewTestStream(viewTestFrame(t, second) + viewTestFrame(t, third))
+			})
+			var printed []int64
+			err = Run(ctx, home, func() time.Time { return loadedAt }, func(ev room.Event) error {
+				printed = append(printed, ev.Seq())
+				if ev.Seq() == 3 {
+					cancel()
+				}
+				return nil
+			}, func(error) {})
+			if err != nil || !slices.Equal(printed, wantPrinted) || viewTestSnapshot(t, home).LastSeq != 3 {
+				t.Fatalf("restart = %v, printed %v, want %v", err, printed, wantPrinted)
+			}
+		})
+	}
+}
+
+func TestRoomViewEpochRotationDuringOutput(t *testing.T) {
+	home, now, _, _ := ageHub(t)
+	gate := open(t, home, now())
+	if _, err := gate.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the policy confirmed. The writer must not hold the home lock for
+	// the hook's policy decision and durable audit append.
+	enableRoomView(t, home)
+	if err := writeJSON(home, roomCursorFile, roomCursor{LastSeq: 1}); err != nil {
+		t.Fatal(err)
+	}
+	old, err := ReadRoomContext(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := viewTestEvent(t, viewTestRoom, 2, "decision", `{"title":"rotate","detail":"printed twice"}`)
+	frame := viewTestFrame(t, ev)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	requests := 0
+	useViewTestStream(t, func(r *http.Request) *http.Response {
+		requests++
+		if r.URL.RawQuery != "last_seq=0" || viewTestCursor(t, home) != 1 {
+			t.Error("epoch replay used an advanced cursor")
+		}
+		return viewTestStream(frame)
+	})
+	blocked, resume := make(chan struct{}), make(chan struct{})
+	defer func() {
+		if resume != nil {
+			close(resume)
+		}
+	}()
+	unblock := resume
+	done := make(chan error, 1)
+	var printed []int64
+	go func() {
+		done <- Run(ctx, home, now, func(ev room.Event) error {
+			printed = append(printed, ev.Seq())
+			if len(printed) == 1 {
+				close(blocked)
+				<-unblock
+			} else {
+				cancel()
+			}
+			return nil
+		}, func(error) {})
+	}()
+	select {
+	case <-blocked:
+	case <-ctx.Done():
+		t.Fatal("foreground output did not begin")
+	}
+	hookCtx, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	hook, err := OpenForHook(hookCtx, home, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdict, err := hook.DecideContext(hookCtx, "codex", policy.Query{Action: policy.Write, Path: "src/app.ts"})
+	result, _ := verdict.Result()
+	if err != nil || result.Decision != policy.Allow {
+		t.Fatalf("policy write during foreground output = %s, %v", result.Decision, err)
+	}
+	if !strings.Contains(string(readFile(t, filepath.Join(home, auditFile))), "src/app.ts") {
+		t.Fatal("covered write was not audited while output was blocked")
+	}
+	configure(t, home, Settings{Token: strings.Repeat("Q", 43)})
+	current, err := ReadRoomContext(home)
+	if err != nil || old.Epoch == current.Epoch {
+		t.Fatal("credential rotation did not change the epoch")
+	}
+	close(resume)
+	resume = nil
+	err = <-done
+	if err != nil || requests != 2 || !slices.Equal(printed, []int64{2, 2}) || viewTestCursor(t, home) != 2 {
+		t.Fatalf("reconnect = %v, %d requests, printed %v, want [2 2]", err, requests, printed)
+	}
+}
+
+func TestRoomViewAuthorizationAndHookRead(t *testing.T) {
+	for _, auth := range []string{"HTTP", "stream"} {
+		t.Run(auth, func(t *testing.T) {
+			home := t.TempDir()
+			serviceTestHome(t, home)
+			enableRoomView(t, home)
+			ev := viewTestEvent(t, viewTestRoom, 1, "claim", `{"ttl_seconds":1,"item":"work","intent":"edit","paths":["src/**"]}`)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			requests := 0
+			var originalID string
+			useViewTestStream(t, func(r *http.Request) *http.Response {
+				requests++
+				switch requests {
+				case 1:
+					return viewTestStream(viewTestFrame(t, ev))
+				case 2:
+					view := viewTestSnapshot(t, home)
+					originalID = view.ViewID
+					binding, err := ReadRoomContext(home)
+					if err != nil {
+						t.Fatal(err)
+					}
+					start := time.Now()
+					readCtx, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+					defer stop()
+					expired, err := ReadRoomView(readCtx, home, binding, loadedAt.Add(time.Second))
+					if err != nil || len(view.Claims) != 1 || len(expired.Claims) != 0 || time.Since(start) >= 100*time.Millisecond {
+						t.Error("hook read did not return the local view with read-time expiry within its budget")
+					}
+					if auth == "HTTP" {
+						return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}
+					}
+					return viewTestStream(fmt.Sprintf(`{"v":1,"type":"error","room":%q,"sender":{"id":"hub","kind":"server"},"payload":{"code":"unauthorized","message":"revoked"}}`+"\n", viewTestRoom))
+				case 3:
+					if _, err := os.Stat(filepath.Join(home, "room-view.json")); !errors.Is(err, os.ErrNotExist) || r.URL.RawQuery != "last_seq=0" {
+						t.Error("unauthorized stream left its snapshot available")
+					}
+					if auth == "HTTP" {
+						return viewTestStream("\n")
+					}
+					return viewTestStream(viewTestFrame(t, ev))
+				default:
+					cancel()
+					return viewTestStream("")
+				}
+			})
+			var output []int64
+			err := Run(ctx, home, func() time.Time { return loadedAt }, func(ev room.Event) error {
+				output = append(output, ev.Seq())
+				return nil
+			}, func(error) {})
+			view := viewTestSnapshot(t, home)
+			wantSeq := int64(1)
+			if auth == "HTTP" {
+				wantSeq = 0 // A heartbeat can publish an empty replay prefix.
+			}
+			if err != nil || !slices.Equal(output, []int64{1}) || view.ViewID == originalID || view.LastSeq != wantSeq ||
+				viewTestCursor(t, home) != 1 {
+				t.Fatalf("reauthentication = %v, printed %v, want a rebuilt projection with no repeated output", err, output)
+			}
+		})
+	}
+}
+
+func TestRoomViewSnapshotStrictAndBounded(t *testing.T) {
+	home := t.TempDir()
+	serviceTestHome(t, home)
+	enableRoomView(t, home)
+	binding, err := ReadRoomContext(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := fmt.Sprintf(`{"version":1,"epoch":%q,"view_id":"v","room":"prj-shop","last_seq":0,"saved_at":"2026-01-15T12:00:00Z","decisions":[],"claims":[],"conversation":[],"removals":[]}`, binding.Epoch)
+	for _, edit := range []string{
+		strings.Replace(base, `"last_seq":0`, `"Last_seq":0`, 1),
+		strings.Replace(base, `"last_seq":0`, `"last_seq":0,"last_seq":0`, 1),
+		strings.Replace(base, `"claims":[]`, `"claims":null`, 1),
+		strings.Replace(base, `"claims":[]`, `"claims":[{"Unknown":"value"}]`, 1),
+		strings.Replace(base, `"claims":[]`, `"claims":[{}]`, 1),
+	} {
+		if err := writeFile(home, "room-view.json", []byte(edit)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadRoomView(t.Context(), home, binding, loadedAt); err == nil {
+			t.Fatal("loaded a malformed view")
+		}
+	}
+	if err := writeFile(home, "room-view.json", []byte(base)); err != nil {
+		t.Fatal(err)
+	}
+	if view, err := ReadRoomView(t.Context(), home, binding, loadedAt); err != nil || view.ViewID != "v" {
+		t.Fatal("valid local view is unavailable")
+	}
+	lock, err := lockHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock()
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := ReadRoomView(ctx, home, binding, loadedAt); err == nil || time.Since(start) >= 100*time.Millisecond {
+		t.Fatal("contended view read did not return within the hook budget")
+	}
+}
+
+func TestRoomViewStoresLargestV1ClaimExpiry(t *testing.T) {
+	home := t.TempDir()
+	serviceTestHome(t, home)
+	enableRoomView(t, home)
+	ev := viewTestEvent(t, viewTestRoom, 1, "claim", `{"item":"work","paths":["src/**"],"intent":"edit","ttl_seconds":9007199254740991}`)
+	useViewTestStream(t, func(*http.Request) *http.Response {
+		return viewTestStream(viewTestFrame(t, ev))
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := Run(ctx, home, func() time.Time { return loadedAt }, func(room.Event) error {
+		cancel()
+		return nil
+	}, func(error) {}); err != nil {
+		t.Fatal(err)
+	}
+	view := viewTestSnapshot(t, home)
+	expiry := loadedAt.UnixMilli() + 9007199254740991*1000
+	if len(view.Claims) != 1 || view.Claims[0].ExpiresAt.UnixMilli() != expiry {
+		t.Fatal("stored view lost the largest valid v1 claim expiry")
+	}
+}
+
+func TestRoomContextOffResumesOnlyItsForegroundCursor(t *testing.T) {
+	for _, bind := range []bool{true, false} {
+		t.Run(fmt.Sprint(bind), func(t *testing.T) {
+			home := t.TempDir()
+			serviceTestHome(t, home)
+			cfg, err := readConfig(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := cfg.client()
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding := client.roomBinding()
+			seed := roomCursor{LastSeq: 7, RoomBinding: binding}
+			if !bind {
+				seed.Member = "different-member"
+			}
+			if err := writeJSON(home, roomCursorFile, seed); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			ev := viewTestEvent(t, viewTestRoom, 8, "decision", `{"title":"new","detail":"latest"}`)
+			useViewTestStream(t, func(r *http.Request) *http.Response {
+				want := "last_seq=7"
+				if !bind {
+					want = "last_seq=0"
+				}
+				if r.URL.RawQuery != want {
+					t.Errorf("resume requested %s, want %s", r.URL.RawQuery, want)
+				}
+				return viewTestStream("\n" + viewTestFrame(t, ev))
+			})
+			if err := Run(ctx, home, time.Now, func(room.Event) error {
+				cancel()
+				return nil
+			}, func(error) {}); err != nil {
+				t.Fatal(err)
+			}
+			var stored roomCursor
+			decode(t, readFile(t, filepath.Join(home, roomCursorFile)), &stored)
+			if stored.LastSeq != 8 || stored.RoomBinding != binding {
+				t.Fatal("foreground cursor did not record its own binding")
+			}
+			if _, err := os.Stat(filepath.Join(home, "room-view.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("the daemon saved a view for a disabled home")
+			}
+		})
+	}
+}

@@ -1,0 +1,200 @@
+package daemon
+
+import (
+	"context"
+	"crypto/rand"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/multiplexer-si/openplexer/internal/room"
+)
+
+const (
+	roomViewVersion = 1
+	// RoomReadBudget is the hook's local Room work budget.
+	RoomReadBudget = 100 * time.Millisecond
+)
+
+var errRoomViewUnavailable = errors.New("Room view is unavailable")
+
+// RoomView is a local sequence prefix. The daemon persists its complete
+// projection. ReadRoomView returns only the rows visible at evaluation time.
+type RoomView struct {
+	Version int       `json:"version"`
+	Epoch   string    `json:"epoch"`
+	ViewID  string    `json:"view_id"`
+	Room    string    `json:"room"`
+	SavedAt time.Time `json:"saved_at"`
+	room.Projection
+}
+
+func newRoomView(binding RoomContext) *RoomView {
+	return &RoomView{Version: roomViewVersion, Epoch: binding.Epoch, ViewID: rand.Text(), Room: binding.Room}
+}
+
+func openRoomView(home string) (*os.File, error) {
+	path := filepath.Join(home, roomViewFile)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return nil, errRoomViewUnavailable
+	}
+	return os.Open(path)
+}
+
+// A v1 TTL can put an expiry beyond year 9999. Keep normal timestamps
+// in UTC RFC 3339 and use exact Unix milliseconds outside that range.
+var roomViewTimes = jsonv2.JoinOptions(
+	jsonv2.WithMarshalers(jsonv2.MarshalFunc(func(at time.Time) ([]byte, error) {
+		at = at.UTC()
+		if at.Year() >= 0 && at.Year() <= 9999 {
+			return at.MarshalJSON()
+		}
+		return strconv.AppendInt(nil, at.UnixMilli(), 10), nil
+	})),
+	jsonv2.WithUnmarshalers(jsonv2.UnmarshalFunc(func(data []byte, at *time.Time) error {
+		if len(data) > 0 && data[0] == '"' {
+			if err := at.UnmarshalJSON(data); err != nil {
+				return err
+			}
+			*at = at.UTC()
+			return nil
+		}
+		ms, err := strconv.ParseInt(string(data), 10, 64)
+		if err != nil {
+			return errRoomViewUnavailable
+		}
+		*at = time.UnixMilli(ms).UTC()
+		if at.Year() >= 0 && at.Year() <= 9999 {
+			return errRoomViewUnavailable
+		}
+		return nil
+	})),
+)
+
+func decodeRoomView(file *os.File, binding RoomContext) (RoomView, error) {
+	defer file.Close()
+	var view RoomView
+	if err := jsonv2.UnmarshalRead(file, &view, jsonv2.RejectUnknownMembers(true), roomViewTimes); err != nil ||
+		view.Version != roomViewVersion || view.ViewID == "" || view.Room != binding.Room ||
+		view.Epoch != binding.Epoch || view.SavedAt.IsZero() || view.LastSeq < 0 || view.LastSeq > 1<<53-1 ||
+		!view.validProjection() {
+		return RoomView{}, errRoomViewUnavailable
+	}
+	return view, nil
+}
+
+func (v RoomView) validProjection() bool {
+	if v.Decisions == nil || v.Claims == nil || v.Conversation == nil || v.Removals == nil || len(v.Conversation) > 128 {
+		return false
+	}
+	validSource := func(row room.Source) bool {
+		return row.Seq > 0 && row.Seq <= v.LastSeq && row.ID != "" && row.Member != "" && row.AgentID != "" && row.Vendor != ""
+	}
+	for _, row := range v.Decisions {
+		if !validSource(row.Source) {
+			return false
+		}
+	}
+	for _, row := range v.Claims {
+		if !validSource(row.Source) || row.TTLSeconds <= 0 || row.TTLSeconds > 1<<53-1 || row.Paths == nil ||
+			row.ExpiresAt.UnixMilli() != row.At.UnixMilli()+row.TTLSeconds*1000 {
+			return false
+		}
+	}
+	var previous int64
+	for _, row := range v.Conversation {
+		if !validSource(row.Source) || row.Seq <= previous {
+			return false
+		}
+		switch row.Kind {
+		case "status", "question", "answer", "blocked", "human":
+		default:
+			return false
+		}
+		previous = row.Seq
+	}
+	for _, row := range v.Removals {
+		if !validSource(row.Source) || row.RemovalSeq <= row.Seq || row.RemovalSeq > v.LastSeq {
+			return false
+		}
+		switch row.Kind {
+		case "decision.replaced":
+			if row.ReplacementID == "" {
+				return false
+			}
+		case "claim.ended":
+			if row.ClaimID == nil || row.ExpiresAt == nil {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func saveRoomView(home string, view *RoomView) error {
+	data, err := jsonv2.Marshal(view, roomViewTimes)
+	if err != nil {
+		return errRoomViewUnavailable
+	}
+	return writeFile(home, roomViewFile, append(data, '\n'))
+}
+
+// ReadRoomView reads a private snapshot for the resolved binding. It has no
+// network path and returns within the earlier of ctx's deadline and 100 ms.
+func ReadRoomView(ctx context.Context, home string, binding RoomContext, now time.Time) (RoomView, error) {
+	ctx, cancel := context.WithTimeout(ctx, RoomReadBudget)
+	defer cancel()
+	type result struct {
+		view RoomView
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		view, err := readVisibleRoomView(ctx, home, binding, now)
+		done <- result{view, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return RoomView{}, errRoomViewUnavailable
+	case got := <-done:
+		if ctx.Err() != nil {
+			return RoomView{}, errRoomViewUnavailable
+		}
+		return got.view, got.err
+	}
+}
+
+func readVisibleRoomView(ctx context.Context, home string, binding RoomContext, now time.Time) (RoomView, error) {
+	lock, err := os.OpenFile(filepath.Join(home, lockFile), os.O_RDWR, 0)
+	if err != nil {
+		return RoomView{}, errRoomViewUnavailable
+	}
+	if err := lockFileContext(ctx, lock); err != nil {
+		lock.Close()
+		return RoomView{}, errRoomViewUnavailable
+	}
+	current, err := ReadRoomContext(home)
+	if err != nil || current != binding {
+		lock.Close()
+		return RoomView{}, errRoomViewUnavailable
+	}
+	file, err := openRoomView(home)
+	lock.Close()
+	if err != nil {
+		return RoomView{}, errRoomViewUnavailable
+	}
+	view, err := decodeRoomView(file, binding)
+	if err != nil {
+		return RoomView{}, err
+	}
+	view.Decisions = view.DecisionsInForce()
+	view.Claims = view.ClaimsAt(now)
+	view.Conversation = view.ConversationAt(now)
+	return view, nil
+}

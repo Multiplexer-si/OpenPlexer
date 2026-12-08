@@ -27,6 +27,7 @@ const RoomOutboxInterval = time.Second
 
 type roomCursor struct {
 	LastSeq int64 `json:"last_seq"`
+	RoomBinding
 }
 
 var errRoomBehind = errors.New("hub reported behind")
@@ -57,21 +58,10 @@ func Run(ctx context.Context, home string, now func() time.Time, receive func(ro
 	defer file.Close()
 	started := time.Now().UTC()
 
-	var cursor roomCursor
-	found, err := readJSON(home, roomCursorFile, map[string]any{"last_seq": &cursor.LastSeq})
+	subscription, err := readRoomSubscription(home)
 	if err != nil {
 		return err
 	}
-	if found && (cursor.LastSeq <= 0 || cursor.LastSeq > 1<<53-1) {
-		return errors.New("invalid stored Room cursor")
-	}
-	// A member token can rotate while the daemon reads the cursor.
-	client, err := readRoomClient(home)
-	if err != nil {
-		return err
-	}
-	receiver := room.NewReceiver()
-	receiver.Restore(client.project, cursor.LastSeq)
 	mode := daemonForeground
 	if os.Getenv(serviceEnv) == "1" {
 		mode = daemonManaged
@@ -93,25 +83,19 @@ func Run(ctx context.Context, home string, now func() time.Time, receive func(ro
 	}()
 
 	for ctx.Err() == nil {
-		err := client.followRoom(ctx, now, receiver, func(step room.Step, seq int64) error {
-			if delivered, ok := step.(room.Deliver); ok {
-				if err := receive(delivered.Event); err != nil {
-					return err
-				}
-			}
-			return writeJSON(home, roomCursorFile, roomCursor{LastSeq: seq})
-		})
+		err := subscription.follow(ctx, now, receive)
+		changed := errors.Is(err, errRoomSettingsChanged)
 		var local *deliveryError
-		if errors.As(err, &local) {
+		if errors.As(err, &local) && !changed {
 			return local
 		}
 		if ctx.Err() != nil {
 			break
 		}
-		if err != io.EOF {
+		if err != io.EOF && !changed {
 			report(fmt.Errorf("Room stream: %w", err))
 		}
-		if !errors.Is(err, errRoomBehind) {
+		if !errors.Is(err, errRoomBehind) && !changed {
 			select {
 			case <-time.After(time.Second):
 			case <-ctx.Done():
@@ -120,7 +104,7 @@ func Run(ctx context.Context, home string, now func() time.Time, receive func(ro
 		if ctx.Err() != nil {
 			break
 		}
-		client, err = readRoomClient(home)
+		subscription, err = readRoomSubscription(home)
 		if err != nil {
 			return err
 		}
@@ -167,7 +151,9 @@ func pollHub(ctx context.Context, home string, now func() time.Time, report func
 
 type deliveryError struct{ error }
 
-func (h hubClient) followRoom(ctx context.Context, now func() time.Time, receiver *room.Receiver, save func(room.Step, int64) error) (err error) {
+func (e *deliveryError) Unwrap() error { return e.error }
+
+func (h hubClient) followRoom(ctx context.Context, now func() time.Time, receiver *room.Receiver, save func(room.Step, int64, time.Time) error) (err error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	const idleTimeout = 10 * time.Second
@@ -198,18 +184,25 @@ func (h hubClient) followRoom(ctx context.Context, now func() time.Time, receive
 	for scanner.Scan() {
 		idle.Reset(idleTimeout)
 		frame := scanner.Bytes()
-		if len(frame) == 0 || !jsontext.Value(frame).IsValid() {
+		if len(frame) == 0 {
+			if err := save(nil, receiver.LastSeq(h.project), now().UTC()); err != nil {
+				return &deliveryError{err}
+			}
+			continue
+		}
+		if !jsontext.Value(frame).IsValid() {
 			continue
 		}
 		before := receiver.LastSeq(h.project)
-		step := receiver.ReceiveInRoom(frame, now(), h.project)
+		receivedAt := now().UTC()
+		step := receiver.ReceiveInRoom(frame, receivedAt, h.project)
 		if _, outside := step.(room.OutsideSubscription); outside {
 			discarded++
 			continue
 		}
 		after := receiver.LastSeq(h.project)
 		if after > before {
-			if err := save(step, after); err != nil {
+			if err := save(step, after, receivedAt); err != nil {
 				return &deliveryError{err}
 			}
 		}
@@ -218,6 +211,9 @@ func (h hubClient) followRoom(ctx context.Context, now func() time.Time, receive
 			return errRoomBehind
 		case room.Unhandled:
 			if payload, ok := step.Message.Payload().(room.Error); ok && payload.Code.CloseCode() != 0 {
+				if payload.Code == room.Unauthorized {
+					return errRoomUnauthorized
+				}
 				return fmt.Errorf("hub reported %s", payload.Code)
 			}
 		}

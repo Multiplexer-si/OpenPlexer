@@ -121,7 +121,7 @@ func TestAuditRoomBoundary(t *testing.T) {
 	client := hubClient{origin: testHubOrigin, project: subscribed, member: "mem-ana"}
 	var delivered []string
 	var saved []int64
-	err := client.followRoom(context.Background(), time.Now, receiver, func(step room.Step, seq int64) error {
+	err := client.followRoom(context.Background(), time.Now, receiver, func(step room.Step, seq int64, _ time.Time) error {
 		if event, ok := step.(room.Deliver); ok {
 			delivered = append(delivered, event.Event.Mission())
 		}
