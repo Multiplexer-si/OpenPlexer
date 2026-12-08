@@ -38,6 +38,7 @@ OpenPlexer is the open-source foundation for this coordination, licensed under A
 | See the design for running a team hub on Cloudflare | [Cloudflare hub design](docs/cloudflare-hub-design.md) |
 | Join a project or enroll a teammate | [Team onboarding guide](docs/onboarding.md) · [Invite commands](docs/hub.md#invite-a-member) · [Member sync state](docs/hub.md#check-member-sync-state) |
 | See the design for invites, joining, and policy freshness | [Onboarding design](docs/onboarding-design.md) |
+| See the design for sharing Room context with coding agents | [Agent context design](docs/agent-context-design.md) |
 | Connect Claude Code to the gate, remove it, or see what its hook cannot see | [Claude Code hooks](docs/hooks-claude-code.md) |
 | Connect Codex to the gate, remove it, or see what its hook cannot see | [Codex hooks](docs/hooks-codex.md) |
 | Find a binary, a package, or a make target | [Repository layout](docs/repository-layout.md) |
