@@ -61,7 +61,7 @@ check_health() {
     sleep 1
   done
   kill -0 "$wrangler_pid"
-  test "$(cat "$state/health.json")" = '{"ok":true,"schema":5}'
+  test "$(cat "$state/health.json")" = '{"ok":true,"schema":6}'
 }
 start_wrangler
 
