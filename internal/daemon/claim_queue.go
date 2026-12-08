@@ -201,6 +201,12 @@ func QueueImplicitClaims(ctx context.Context, user, vendor, session string, bind
 		if err != nil || record.Ended {
 			return err
 		}
+		// Relevance describes writes that already happened. Publish it before
+		// the participating home and any jobs that depend on it.
+		now = now.UTC()
+		if err := saveClaimTouches(binding, source, vendor, session, eligible, now); err != nil {
+			return err
+		}
 		if !slices.Contains(record.Homes, binding.Home) {
 			record.Homes = append(record.Homes, binding.Home)
 			slices.Sort(record.Homes)
@@ -208,7 +214,7 @@ func QueueImplicitClaims(ctx context.Context, user, vendor, session string, bind
 				return err
 			}
 		}
-		return saveClaimWrites(ctx, binding, source, vendor, session, eligible, now.UTC())
+		return saveClaimWrites(ctx, binding, source, vendor, session, eligible, now)
 	})
 }
 
@@ -243,7 +249,7 @@ func saveClaimWrites(ctx context.Context, binding ClaimBinding, source ClaimSour
 			return err
 		}
 	}
-	return saveClaimTouches(binding, source, vendor, session, paths, now)
+	return nil
 }
 
 func saveClaimTouches(binding ClaimBinding, source ClaimSource, vendor, session string, paths []string, now time.Time) error {

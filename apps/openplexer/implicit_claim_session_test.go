@@ -17,6 +17,33 @@ import (
 	"github.com/multiplexer-si/openplexer/internal/room"
 )
 
+func TestClaimHookRequiresRelevanceBeforeQueueing(t *testing.T) {
+	c, user, home, _, cwd := claimHookFixture(t, "codex")
+	touches := filepath.Join(home, "room-sessions")
+	writeFile(t, touches, "temporarily unavailable")
+	c.stdin = claimHookPayload(t, cwd, "session", "PostToolUse", "apply_patch",
+		map[string]string{"command": "*** Begin Patch\n*** Add File: changed\n+local\n*** End Patch"}, "Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\nA changed\n")
+	c.must(exitOK, "hook", "codex", "post-tool", "--project-home")
+	jobs := filepath.Join(home, "room-claims")
+	if _, err := os.Stat(jobs); !os.IsNotExist(err) {
+		t.Error("post-tool committed a claim without relevance state")
+	}
+	if _, err := os.Stat(filepath.Join(user, ".openplexer", "room-claim-sessions")); !os.IsNotExist(err) {
+		t.Error("post-tool recorded a participating home without relevance state")
+	}
+	if err := os.Remove(touches); err != nil {
+		t.Fatal("could not restore access to the relevance directory")
+	}
+	c.must(exitOK, "hook", "codex", "post-tool", "--project-home")
+	items, err := os.ReadDir(touches)
+	if err != nil || len(items) != 1 || !strings.Contains(readFile(t, filepath.Join(touches, items[0].Name())), `"src/changed"`) {
+		t.Fatal("retry did not save the relevance path")
+	}
+	if items, err := os.ReadDir(jobs); err != nil || len(items) != 1 {
+		t.Fatal("retry did not queue one claim")
+	}
+}
+
 type claimRoundTrip func(*http.Request) (*http.Response, error)
 
 func (send claimRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return send(r) }
