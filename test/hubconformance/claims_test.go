@@ -113,12 +113,16 @@ func (f *fixture) claims(t *testing.T) {
 		claim, event, _ := claimReply(t, first, id, 1, "shared")
 		checkImplicitFlag(t, event, true)
 		expired := claim
+		created := f.readAudit(t)
+		checkClaimAudit(t, created, expired, "claim.created")
 		time.Sleep(1250 * time.Millisecond)
 		retry := send(strings.TrimSuffix(short, "}")+`,"mode":"shared"}`, http.StatusOK)
 		if !bytes.Equal(first.body, retry.body) {
 			t.Fatal("retry did not return the original lease and event")
 		}
 		f.requireRelease(t, claim, event.Seq(), "expired")
+		swept := f.readAudit(t, created.checkpoint)
+		checkClaimAudit(t, swept, expired, "claim.expired", "claim.created")
 		mismatch := send(strings.TrimSuffix(short, "}")+`,"mode":"exclusive"}`, http.StatusConflict)
 		if string(mismatch.body) != "{\"error\":\"idempotency key already used for a different claim\"}\n" {
 			t.Fatal("key mismatch did not return the fixed error")

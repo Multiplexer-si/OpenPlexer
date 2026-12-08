@@ -698,7 +698,7 @@ test("keyed implicit claim retries sweep expiry and keep the original receipt fo
         { seq: 2, payload: { type: "release", agent: issued.agent, body: { claim_id: issued.id, outcome: "expired" } } },
       ]);
       expect((await claimAudit(await hub.fetch(request("/api/v1/audit/export", "GET", lead)), issued.id))
-        .map((entry) => entry.action)).toEqual(["claim.created", "claim.expired"]);
+        .map((entry) => entry.action)).toEqual(["claim.expired", "claim.created"]);
       time.mockReturnValue(start + 86_400_000);
       expect(claimReply(await check(await create(body))).granted.id).not.toBe(issued.id);
     } finally {
