@@ -62,9 +62,9 @@ type Status struct {
 
 type Claim struct {
 	Thread
-	// ClaimID is the id that the hub gave the claim, or "". The body schema
-	// does not name the field, so a value that is not a string is ignored.
+	// The v1 extension can name a claim with any string, including "".
 	ClaimID      string
+	HasClaimID   bool
 	Item, Intent string
 	Paths        []string
 	TTLSeconds   int64
@@ -138,7 +138,7 @@ func (b *Claim) read(r *reader, path string, o object) {
 	b.Paths, _ = field(r, path, o, "paths", required, list(r, r.text))
 	b.Intent, _ = field(r, path, o, "intent", required, r.text)
 	b.TTLSeconds, _ = field(r, path, o, "ttl_seconds", required, r.integerFrom(1))
-	b.ClaimID, _ = o["claim_id"].(string)
+	b.ClaimID, b.HasClaimID = o["claim_id"].(string)
 }
 
 func (b *Release) read(r *reader, path string, o object) {

@@ -23,7 +23,9 @@ The field descriptions are in the schemas. This page gives the rules that a sche
 | `v1/fixtures/validate-resume.json`, `v1/fixtures/validate-error.json` | Valid and invalid payloads of the two messages. |
 | `v1/fixtures/error-close-codes.json` | The close code that follows each error code of the hub. |
 | `v1/fixtures/deliver.json` | What one subscription of the hub sends, for a replay and new events in several orders. |
-| `v1/fixtures/active-claims.json` | The claims that a receiver holds as active after a list of events. |
+| `v1/fixtures/active-claims.json` | The claims that a receiver holds as active after a list of events at the supplied time. |
+| `v1/fixtures/active-claims-view.json` | Claim ID, release, and expiry cases for the local Room view. |
+| `v1/fixtures/decisions-in-force.json` | The settled decisions in force after a list of events. |
 | `v1/fixtures/claims-patterns-overlap.json`, `v1/fixtures/claims-path-sets-overlap.json` | Pairs of patterns and pairs of path lists, with whether they overlap. |
 | `v1/fixtures/claims-class-syntax.json` | Pairs of patterns in which a class starts with `]` or holds a range that is out of order, with whether they overlap or whether the reference throws. |
 

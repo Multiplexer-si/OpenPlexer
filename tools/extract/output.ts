@@ -107,6 +107,8 @@ const authoredFiles = new Set([
   "spec/audit/v1/examples/checkpoint-protected-header/header.json",
   "spec/audit/v1/examples/checkpoint-verify-result/valid.json",
   "spec/audit/v1/fixtures/checkpoint.json",
+  "spec/room/v1/fixtures/active-claims-view.json",
+  "spec/room/v1/fixtures/decisions-in-force.json",
   "spec/room/v1/fixtures/validate-denial-time.json",
   "spec/policy/v1/fixtures/jwks-fingerprint.json",
 ]);

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -75,11 +76,12 @@ var operations = map[string]func(t *testing.T, file fixtureFile) func(t *testing
 		}
 		return func(t *testing.T, c fixtureCase) { runValidate(t, validate, c) }
 	},
-	"patterns-overlap":  func(*testing.T, fixtureFile) func(*testing.T, fixtureCase) { return runPatternsOverlap },
-	"path-sets-overlap": func(*testing.T, fixtureFile) func(*testing.T, fixtureCase) { return runPathSetsOverlap },
-	"close-code":        func(*testing.T, fixtureFile) func(*testing.T, fixtureCase) { return runCloseCode },
-	"deliver":           func(*testing.T, fixtureFile) func(*testing.T, fixtureCase) { return runDeliver },
-	"active-claims":     func(*testing.T, fixtureFile) func(*testing.T, fixtureCase) { return runActiveClaims },
+	"patterns-overlap":   func(*testing.T, fixtureFile) func(*testing.T, fixtureCase) { return runPatternsOverlap },
+	"path-sets-overlap":  func(*testing.T, fixtureFile) func(*testing.T, fixtureCase) { return runPathSetsOverlap },
+	"close-code":         func(*testing.T, fixtureFile) func(*testing.T, fixtureCase) { return runCloseCode },
+	"deliver":            func(*testing.T, fixtureFile) func(*testing.T, fixtureCase) { return runDeliver },
+	"decisions-in-force": func(*testing.T, fixtureFile) func(*testing.T, fixtureCase) { return runDecisionsInForce },
+	"active-claims":      func(*testing.T, fixtureFile) func(*testing.T, fixtureCase) { return runActiveClaims },
 	"validate-denial-time": func(*testing.T, fixtureFile) func(*testing.T, fixtureCase) {
 		return runValidateDenialTime
 	},
@@ -255,8 +257,9 @@ type claimRow struct {
 
 func runActiveClaims(t *testing.T, c fixtureCase) {
 	var in struct {
-		Events []json.RawMessage
-		Now    string
+		Events     []json.RawMessage
+		Now        string
+		ReceivedAt []time.Time `json:"received_at"`
 	}
 	var want struct {
 		Claims []claimRow `json:"claims"`
@@ -267,16 +270,20 @@ func runActiveClaims(t *testing.T, c fixtureCase) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var held []ActiveClaim
-	for _, text := range in.Events {
-		held = reduceClaim(held, mustEvent(t, string(text)), now)
+	var events []ReceivedEvent
+	for i, text := range in.Events {
+		received := now
+		if len(in.ReceivedAt) > 0 {
+			received = in.ReceivedAt[i]
+		}
+		events = append(events, ReceivedEvent{Event: mustEvent(t, string(text)), ReceivedAt: received})
 	}
 	got := []claimRow{}
-	for _, claim := range active(held, now) {
+	for _, claim := range ActiveClaims(events, now) {
 		got = append(got, claimRow{
-			AgentSessionID: claim.Holder.ID,
-			AgentVendor:    claim.Holder.Vendor,
-			ClaimID:        claim.ID,
+			AgentSessionID: claim.AgentID,
+			AgentVendor:    claim.Vendor,
+			ClaimID:        claim.ClaimID,
 			ExpiresAt:      claim.ExpiresAt.UTC().Format("2006-01-02T15:04:05.000Z"),
 			Intent:         claim.Intent,
 			Paths:          claim.Paths,
@@ -284,5 +291,87 @@ func runActiveClaims(t *testing.T, c fixtureCase) {
 	}
 	if !reflect.DeepEqual(got, want.Claims) {
 		t.Errorf("claims = %+v, want %+v", got, want.Claims)
+	}
+}
+
+func runDecisionsInForce(t *testing.T, c fixtureCase) {
+	var in struct {
+		Events     []json.RawMessage
+		ReceivedAt []time.Time `json:"received_at"`
+	}
+	var want struct {
+		Decisions []Source `json:"decisions"`
+	}
+	decodeStrict(t, c.Input, &in)
+	decodeStrict(t, c.Expected, &want)
+	events := make([]ReceivedEvent, 0, len(in.Events))
+	for i, text := range in.Events {
+		var at time.Time
+		if len(in.ReceivedAt) > 0 {
+			at = in.ReceivedAt[i]
+		}
+		events = append(events, ReceivedEvent{Event: mustEvent(t, string(text)), ReceivedAt: at})
+	}
+	got := []Source{}
+	for _, row := range DecisionsInForce(events) {
+		got = append(got, row.Source)
+	}
+	if !slices.Equal(got, want.Decisions) {
+		t.Errorf("decisions = %+v, want %+v", got, want.Decisions)
+	}
+}
+
+func TestProjectionConversationAndRemovals(t *testing.T) {
+	view := Projection{}
+	at := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	add := func(seq int64, id, kind, body string) {
+		t.Helper()
+		event := mustEvent(t, fmt.Sprintf(`{"id":%q,"type":%q,"seq":%d,"mission":"mis","on_behalf_of":"member","agent":{"id":"wire","vendor":"codex"},"at":"bad","body":%s}`, id, kind, seq, body))
+		view.Apply(ReceivedEvent{Event: event, ReceivedAt: at.Add(time.Duration(seq) * time.Second)})
+	}
+	add(1, "q", "question", `{"text":"Can we proceed?","ack_required":true,"addressed_to":"member"}`)
+	add(2, "a", "answer", `{"text":"Yes","question_id":"q"}`)
+	if len(view.Conversation) != 2 || !view.Conversation[0].Answered {
+		t.Fatal("the question did not retain its answered bit")
+	}
+	for seq := int64(3); seq <= 129; seq++ {
+		add(seq, fmt.Sprint(seq), "status", `{"summary":"working","unknown":"discard"}`)
+	}
+	if got := view.OpenQuestions("member", at.Add(time.Hour)); len(got) != 0 {
+		t.Fatal("answered question served to hook")
+	}
+	if len(view.Conversation) != 128 || view.Conversation[0].ID == "q" {
+		t.Fatal("conversation did not cap at 128 events")
+	}
+	add(130, "open", "question", `{"text":"Review?","ack_required":true,"addressed_to":"member"}`)
+	add(131, "case", "question", `{"text":"Review?","ack_required":true,"addressed_to":"Member"}`)
+	add(132, "no-ack", "question", `{"text":"Review?","addressed_to":"member"}`)
+	add(133, "other", "answer", `{"text":"Yes","question_id":"different"}`)
+	visible := view.OpenQuestions("member", at.Add(24*time.Hour+129*time.Second))
+	if len(visible) != 1 || visible[0].ID != "open" || len(view.OpenQuestions("member", at.Add(24*time.Hour+130*time.Second))) != 0 {
+		t.Fatal("question age or addressing did not match")
+	}
+
+	add(134, "old", "decision", `{"title":"old","detail":"detail","scope_paths":["src/**"]}`)
+	add(135, "new", "decision", `{"title":"new","detail":"detail","supersedes":"old"}`)
+	add(136, "claim-event", "claim", `{"claim_id":"","ttl_seconds":1,"item":"write","intent":"edit","paths":["src/x"],"mode":"shared","implicit":true}`)
+	view.Advance(137)
+	if len(view.Claims) != 1 || len(view.ClaimsAt(at.Add(137*time.Second))) != 0 {
+		t.Fatal("expired claim should stay stored and leave the active view")
+	}
+	add(139, "release", "release", `{"claim_id":"","outcome":"expired"}`)
+	if len(view.Claims) != 0 || len(view.Removals) != 2 || view.LastSeq != 139 {
+		t.Fatal("replacement, counted skip, or release did not update view")
+	}
+	replaced, ended := view.Removals[0], view.Removals[1]
+	if replaced.ID != "old" || replaced.Seq != 134 || replaced.Member != "member" || replaced.AgentID != "wire" ||
+		replaced.ReplacementID != "new" || replaced.RemovalSeq != 135 || !slices.Equal(replaced.Paths, []string{"src/**"}) ||
+		!replaced.RemovedAt.Equal(at.Add(135*time.Second)) {
+		t.Fatal("replacement metadata does not match the prior decision")
+	}
+	if ended.ID != "claim-event" || ended.Seq != 136 || ended.RemovalSeq != 139 || ended.ClaimID == nil || *ended.ClaimID != "" ||
+		ended.ExpiresAt == nil || !ended.ExpiresAt.Equal(at.Add(137*time.Second)) || !ended.RemovedAt.Equal(*ended.ExpiresAt) ||
+		!slices.Equal(ended.Paths, []string{"src/x"}) {
+		t.Fatal("release metadata does not match the prior claim and visible expiry")
 	}
 }

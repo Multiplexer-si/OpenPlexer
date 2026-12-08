@@ -1,0 +1,85 @@
+{
+  "contract": "room",
+  "version": 1,
+  "operation": "active-claims",
+  "description": "Claims in the Room view at the supplied evaluation time.",
+  "cases": [
+    {
+      "name": "E1 empty key replaces the earlier row and E7 compares the wire ID",
+      "why": "An empty claim ID is a key. A release must match the wire session ID.",
+      "input": {
+        "events": [
+          {"id": "first", "seq": 1, "mission": "mis", "type": "claim", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"item": "work", "intent": "edit", "paths": ["src/**"], "ttl_seconds": 2, "claim_id": ""}},
+          {"id": "second", "seq": 2, "mission": "mis", "type": "claim", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"item": "work", "intent": "edit", "paths": ["src/**"], "ttl_seconds": 2, "claim_id": ""}},
+          {"id": "released", "seq": 3, "mission": "mis", "type": "release", "agent": {"id": "mem-a/ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"claim_id": ""}}
+        ],
+        "now": "2026-01-15T12:00:00.000Z"
+      },
+      "expected": {
+        "claims": [
+          {"agent_session_id": "ses-a", "agent_vendor": "codex", "claim_id": "", "expires_at": "2026-01-15T12:00:02.000Z", "intent": "edit", "paths": ["src/**"]}
+        ]
+      }
+    },
+    {
+      "name": "E7 the holder can release an empty key",
+      "why": "An empty key is eligible for release.",
+      "input": {
+        "events": [
+          {"id": "first", "seq": 1, "mission": "mis", "type": "claim", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"item": "work", "intent": "edit", "paths": ["src/**"], "ttl_seconds": 2, "claim_id": ""}},
+          {"id": "released", "seq": 2, "mission": "mis", "type": "release", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"claim_id": ""}}
+        ],
+        "now": "2026-01-15T12:00:00.000Z"
+      },
+      "expected": {
+        "claims": [
+        ]
+      }
+    },
+    {
+      "name": "E1 wrong type falls back to the event ID",
+      "why": "A claim ID of the wrong type leaves the event ID as the key.",
+      "input": {
+        "events": [
+          {"id": "fallback", "seq": 1, "mission": "mis", "type": "claim", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"item": "work", "intent": "edit", "paths": ["src/**"], "ttl_seconds": 2, "claim_id": 5}}
+        ],
+        "now": "2026-01-15T12:00:00.000Z"
+      },
+      "expected": {
+        "claims": [
+          {"agent_session_id": "ses-a", "agent_vendor": "codex", "claim_id": "fallback", "expires_at": "2026-01-15T12:00:02.000Z", "intent": "edit", "paths": ["src/**"]}
+        ]
+      }
+    },
+    {
+      "name": "E9 fallback uses the receive time of each event",
+      "why": "The fallback receive time is separate from evaluation time and expiry uses milliseconds.",
+      "input": {
+        "events": [
+          {"id": "fallback", "seq": 1, "mission": "mis", "type": "claim", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "invalid", "body": {"item": "work", "intent": "edit", "paths": ["src/**"], "ttl_seconds": 2}}
+        ],
+        "now": "2026-01-15T12:00:02.122Z",
+        "received_at": ["2026-01-15T12:00:00.1239Z"]
+      },
+      "expected": {
+        "claims": [
+          {"agent_session_id": "ses-a", "agent_vendor": "codex", "claim_id": "fallback", "expires_at": "2026-01-15T12:00:02.123Z", "intent": "edit", "paths": ["src/**"]}
+        ]
+      }
+    },
+    {
+      "name": "E8 without a renewal event the visible lease still expires",
+      "why": "Without a renewal event, the expiry recorded on the stream is the end of the visible lease.",
+      "input": {
+        "events": [
+          {"id": "unrenewed", "seq": 1, "mission": "mis", "type": "claim", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"item": "work", "intent": "edit", "paths": ["src/**"], "ttl_seconds": 2}}
+        ],
+        "now": "2026-01-15T12:00:02.000Z"
+      },
+      "expected": {
+        "claims": [
+        ]
+      }
+    }
+  ]
+}

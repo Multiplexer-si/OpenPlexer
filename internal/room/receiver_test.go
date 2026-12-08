@@ -150,10 +150,10 @@ func TestAClaimWithAnAtThatIsNotReadCountsFromItsArrival(t *testing.T) {
 
 func TestAClaimWithTheLargestTTLIsActive(t *testing.T) {
 	body := `{"item":"i","paths":["a/**"],"intent":"x","ttl_seconds":9007199254740991}`
-	held := reduceClaim(nil, mustEvent(t, eventPayload("claim", 1, body)), arrival)
+	events := []ReceivedEvent{{Event: mustEvent(t, eventPayload("claim", 1, body)), ReceivedAt: arrival}}
 	far := time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
-	if got := active(held, far); len(got) != 1 {
-		t.Errorf("a claim with the largest ttl_seconds is not active in the year 9999: %+v", held)
+	if got := ActiveClaims(events, far); len(got) != 1 {
+		t.Errorf("a claim with the largest ttl_seconds is not active in the year 9999: %+v", got)
 	}
 }
 

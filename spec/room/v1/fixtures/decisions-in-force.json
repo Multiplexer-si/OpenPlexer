@@ -1,0 +1,139 @@
+{
+  "contract": "room",
+  "version": 1,
+  "operation": "decisions-in-force",
+  "description": "Decisions in force for one Room. When received_at is absent, all timestamps are valid.",
+  "cases": [
+    {
+      "name": "chains retire earlier links and overlapping decisions both stay live",
+      "why": "Supersession follows explicit links. Path overlap alone leaves both decisions in force.",
+      "input": {
+        "events": [
+          {"id": "a", "seq": 1, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "a", "detail": "detail"}},
+          {"id": "b", "seq": 3, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "b", "detail": "detail", "supersedes": "a"}},
+          {"id": "c", "seq": 4, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "c", "detail": "detail", "supersedes": "b", "scope_paths": ["src/**"]}},
+          {"id": "d", "seq": 5, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "d", "detail": "detail", "status": "in_force", "scope_paths": ["src/a"]}},
+          {"id": "bad", "seq": 6, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "bad", "detail": "detail", "supersedes": "b"}}
+        ]
+      },
+      "expected": {
+        "decisions": [
+          {"id": "c", "seq": 4, "at": "2026-01-15T12:00:00.000Z", "member": "mem-a", "agent_id": "ses-a", "vendor": "codex"},
+          {"id": "d", "seq": 5, "at": "2026-01-15T12:00:00.000Z", "member": "mem-a", "agent_id": "ses-a", "vendor": "codex"}
+        ]
+      }
+    },
+    {
+      "name": "missing empty self and cyclic links stay out of force",
+      "why": "An invalid link prevents activation and cannot form a cycle.",
+      "input": {
+        "events": [
+          {"id": "a", "seq": 1, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "a", "detail": "detail", "supersedes": "b"}},
+          {"id": "b", "seq": 2, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "b", "detail": "detail", "supersedes": "a"}},
+          {"id": "empty", "seq": 3, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "empty", "detail": "detail", "supersedes": ""}},
+          {"id": "self", "seq": 4, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "self", "detail": "detail", "supersedes": "self"}},
+          {"id": "missing", "seq": 5, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "missing", "detail": "detail", "supersedes": "absent"}}
+        ]
+      },
+      "expected": {
+        "decisions": [
+        ]
+      }
+    },
+    {
+      "name": "a matching human confirms a proposal at the confirmation sequence and time",
+      "why": "Only a matching human can confirm a proposal. Effective sequence and time come from the confirmation.",
+      "input": {
+        "events": [
+          {"id": "a", "seq": 1, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "a", "detail": "detail"}},
+          {"id": "p", "seq": 2, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "p", "detail": "detail", "status": "proposed", "decision_id": "legacy", "supersedes": "a"}},
+          {"id": "spoof", "seq": 3, "mission": "mis", "type": "decision.confirm", "agent": {"id": "mem-human/ses", "vendor": "human"}, "on_behalf_of": "mem-human", "at": "2026-01-15T12:00:00.000Z", "body": {"decision_id": "legacy", "result": "confirmed"}},
+          {"id": "robot", "seq": 4, "mission": "mis", "type": "decision.confirm", "agent": {"id": "mem-human", "vendor": "codex"}, "on_behalf_of": "mem-human", "at": "2026-01-15T12:00:00.000Z", "body": {"decision_id": "legacy", "result": "confirmed"}},
+          {"id": "confirm", "seq": 5, "mission": "mis", "type": "decision.confirm", "agent": {"id": "mem-human", "vendor": "human"}, "on_behalf_of": "mem-human", "at": "invalid", "body": {"decision_id": "legacy", "result": "confirmed"}}
+        ],
+        "received_at": ["2026-01-15T12:00:00.000Z", "2026-01-15T12:00:00.000Z", "2026-01-15T12:00:00.000Z", "2026-01-15T12:00:00.000Z", "2026-01-15T12:00:01.000Z"]
+      },
+      "expected": {
+        "decisions": [
+          {"id": "p", "seq": 5, "at": "2026-01-15T12:00:01.000Z", "member": "mem-a", "agent_id": "ses-a", "vendor": "codex"}
+        ]
+      }
+    },
+    {
+      "name": "a rejected proposal stays retired and a pending proposal cannot retire anything",
+      "why": "Rejected proposals cannot be confirmed later. Pending proposals and unknown states leave settled decisions in force.",
+      "input": {
+        "events": [
+          {"id": "a", "seq": 1, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "a", "detail": "detail"}},
+          {"id": "p", "seq": 2, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "p", "detail": "detail", "status": "proposed", "supersedes": "a"}},
+          {"id": "reject", "seq": 3, "mission": "mis", "type": "decision.confirm", "agent": {"id": "mem-human", "vendor": "human"}, "on_behalf_of": "mem-human", "at": "2026-01-15T12:00:00.000Z", "body": {"decision_id": "p", "result": "rejected"}},
+          {"id": "late", "seq": 4, "mission": "mis", "type": "decision.confirm", "agent": {"id": "mem-human", "vendor": "human"}, "on_behalf_of": "mem-human", "at": "2026-01-15T12:00:00.000Z", "body": {"decision_id": "p", "result": "confirmed"}},
+          {"id": "pending", "seq": 5, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "pending", "detail": "detail", "status": "proposed", "supersedes": "a"}},
+          {"id": "invalid", "seq": 6, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "invalid", "detail": "detail", "status": "confirmed"}},
+          {"id": "wrong-type", "seq": 7, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "wrong-type", "detail": "detail", "status": false}}
+        ]
+      },
+      "expected": {
+        "decisions": [
+          {"id": "a", "seq": 1, "at": "2026-01-15T12:00:00.000Z", "member": "mem-a", "agent_id": "ses-a", "vendor": "codex"}
+        ]
+      }
+    },
+    {
+      "name": "exact event IDs precede aliases and the earliest live alias wins",
+      "why": "An exact event ID takes precedence. The first remaining alias wins after retirement.",
+      "input": {
+        "events": [
+          {"id": "a", "seq": 1, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "a", "detail": "detail", "decision_id": "b"}},
+          {"id": "b", "seq": 2, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "b", "detail": "detail", "decision_id": "alias"}},
+          {"id": "c", "seq": 3, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "c", "detail": "detail", "decision_id": "alias"}},
+          {"id": "d", "seq": 4, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "d", "detail": "detail", "supersedes": "b"}},
+          {"id": "e", "seq": 5, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "e", "detail": "detail", "supersedes": "alias"}},
+          {"id": "f", "seq": 6, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "f", "detail": "detail", "supersedes": "b"}}
+        ]
+      },
+      "expected": {
+        "decisions": [
+          {"id": "a", "seq": 1, "at": "2026-01-15T12:00:00.000Z", "member": "mem-a", "agent_id": "ses-a", "vendor": "codex"},
+          {"id": "d", "seq": 4, "at": "2026-01-15T12:00:00.000Z", "member": "mem-a", "agent_id": "ses-a", "vendor": "codex"},
+          {"id": "e", "seq": 5, "at": "2026-01-15T12:00:00.000Z", "member": "mem-a", "agent_id": "ses-a", "vendor": "codex"}
+        ]
+      }
+    },
+    {
+      "name": "the earliest live alias may be pending",
+      "why": "An alias can resolve to an earlier pending proposal, which cannot be superseded.",
+      "input": {
+        "events": [
+          {"id": "a", "seq": 1, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "a", "detail": "detail", "decision_id": "alias", "status": "proposed"}},
+          {"id": "b", "seq": 2, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "b", "detail": "detail", "decision_id": "alias"}},
+          {"id": "invalid", "seq": 3, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "invalid", "detail": "detail", "supersedes": "alias"}},
+          {"id": "confirm", "seq": 4, "mission": "mis", "type": "decision.confirm", "agent": {"id": "mem-human", "vendor": "human"}, "on_behalf_of": "mem-human", "at": "2026-01-15T12:00:00.000Z", "body": {"decision_id": "alias", "result": "confirmed"}},
+          {"id": "c", "seq": 5, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "c", "detail": "detail", "supersedes": "alias"}}
+        ]
+      },
+      "expected": {
+        "decisions": [
+          {"id": "b", "seq": 2, "at": "2026-01-15T12:00:00.000Z", "member": "mem-a", "agent_id": "ses-a", "vendor": "codex"},
+          {"id": "c", "seq": 5, "at": "2026-01-15T12:00:00.000Z", "member": "mem-a", "agent_id": "ses-a", "vendor": "codex"}
+        ]
+      }
+    },
+    {
+      "name": "old and duplicate sequences cannot change decisions",
+      "why": "A repeated or older sequence leaves settled decisions in force.",
+      "input": {
+        "events": [
+          {"id": "a", "seq": 3, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "a", "detail": "detail"}},
+          {"id": "older", "seq": 2, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "older", "detail": "detail", "supersedes": "a"}},
+          {"id": "duplicate", "seq": 3, "mission": "mis", "type": "decision", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T12:00:00.000Z", "body": {"title": "duplicate", "detail": "detail", "supersedes": "a"}}
+        ]
+      },
+      "expected": {
+        "decisions": [
+          {"id": "a", "seq": 3, "at": "2026-01-15T12:00:00.000Z", "member": "mem-a", "agent_id": "ses-a", "vendor": "codex"}
+        ]
+      }
+    }
+  ]
+}

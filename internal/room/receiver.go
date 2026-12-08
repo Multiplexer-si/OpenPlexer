@@ -14,7 +14,7 @@ type Receiver struct {
 
 type roomState struct {
 	last   int64
-	claims []ActiveClaim
+	claims []ClaimRow
 }
 
 // Step is what to do with one frame.
@@ -79,10 +79,17 @@ func (r *Receiver) LastSeq(room string) int64 {
 
 // Claims lists the claims of room that are active at now, oldest first.
 func (r *Receiver) Claims(room string, now time.Time) []ActiveClaim {
+	out := []ActiveClaim{}
 	if state := r.rooms[room]; state != nil {
-		return active(state.claims, now)
+		view := Projection{Claims: state.claims}
+		for _, claim := range view.ClaimsAt(now) {
+			out = append(out, ActiveClaim{
+				ID: claim.ClaimID, Intent: claim.Intent, Paths: claim.Paths, ExpiresAt: claim.ExpiresAt,
+				Holder: Agent{ID: claim.AgentID, Vendor: claim.Vendor, Parent: claim.parent},
+			})
+		}
 	}
-	return []ActiveClaim{}
+	return out
 }
 
 // Receive reads one frame from the hub, which arrived at now. A frame that is
@@ -144,6 +151,9 @@ func (r *Receiver) receiveEvent(env envelope, now time.Time) Step {
 		return Skipped{Reason: "duplicate"}
 	}
 	state.last = ev.seq
-	state.claims = reduceClaim(state.claims, ev, now)
+	if ev.typ == "claim" || ev.typ == "release" {
+		received := ReceivedEvent{Event: ev, ReceivedAt: now}
+		state.claims, _ = reduceClaim(state.claims, ev, received.source())
+	}
 	return Deliver{Room: room, Event: ev}
 }
