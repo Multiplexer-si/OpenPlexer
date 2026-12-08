@@ -68,6 +68,22 @@
       }
     },
     {
+      "name": "E9 fallback for a one-digit hour",
+      "why": "RFC 3339 requires two digits for the hour. This claim is live when received.",
+      "input": {
+        "events": [
+          {"id": "fallback", "seq": 1, "mission": "mis", "type": "claim", "agent": {"id": "ses-a", "vendor": "codex"}, "on_behalf_of": "mem-a", "at": "2026-01-15T1:00:00Z", "body": {"item": "work", "intent": "edit", "paths": ["src/**"], "ttl_seconds": 60}}
+        ],
+        "now": "2026-01-15T12:00:00.000Z",
+        "received_at": ["2026-01-15T12:00:00.000Z"]
+      },
+      "expected": {
+        "claims": [
+          {"agent_session_id": "ses-a", "agent_vendor": "codex", "claim_id": "fallback", "expires_at": "2026-01-15T12:01:00.000Z", "intent": "edit", "paths": ["src/**"]}
+        ]
+      }
+    },
+    {
       "name": "E8 without a renewal event the visible lease still expires",
       "why": "Without a renewal event, the expiry recorded on the stream is the end of the visible lease.",
       "input": {

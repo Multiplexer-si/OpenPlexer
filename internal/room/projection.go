@@ -2,6 +2,7 @@ package room
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
 	"time"
 )
@@ -93,10 +94,13 @@ func (p Projection) DecisionsInForce() []DecisionRow {
 	return out
 }
 
+// time.Parse also accepts one-digit hours, comma fractions, and invalid offsets.
+var wireTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
 func (received ReceivedEvent) source() Source {
 	ev := received.Event
 	at, err := time.Parse(time.RFC3339, ev.at)
-	if err != nil {
+	if err != nil || !wireTimestamp.MatchString(ev.at) {
 		at = received.ReceivedAt
 	}
 	return Source{ID: ev.id, Seq: ev.seq, At: at.UTC(), Member: ev.onBehalfOf, AgentID: ev.agent.ID, Vendor: ev.agent.Vendor}
