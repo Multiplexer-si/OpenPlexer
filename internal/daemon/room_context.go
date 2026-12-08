@@ -39,7 +39,7 @@ func (h hubClient) roomBinding() RoomBinding {
 // RoomContext is the enabled Room binding and epoch of a selected home.
 type RoomContext struct {
 	RoomBinding
-	Epoch string
+	Epoch string `json:"epoch"`
 }
 
 func (c config) roomContext(binding RoomBinding) (RoomContext, error) {

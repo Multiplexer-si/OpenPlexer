@@ -2,6 +2,7 @@
 package projects
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -231,6 +232,24 @@ func register(userHome, root, home string, createHome bool, apply func(home stri
 }
 
 func withRegistryLock(userHome string, apply func(string, fs.FileInfo, Registry) error) error {
+	return withRegistryDirectory(context.Background(), userHome, func(dir string, info fs.FileInfo) error {
+		r, err := read(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return apply(dir, info, r)
+	})
+}
+
+// WithSessionRegistry serializes session records with project registrations.
+// It can use saved homes even if current project registrations cannot be read.
+func WithSessionRegistry(ctx context.Context, userHome string, apply func(string) error) error {
+	return withRegistryDirectory(ctx, userHome, func(dir string, _ fs.FileInfo) error {
+		return apply(dir)
+	})
+}
+
+func withRegistryDirectory(ctx context.Context, userHome string, apply func(string, fs.FileInfo) error) error {
 	dir, err := registryDir(userHome)
 	if err != nil {
 		return err
@@ -250,7 +269,7 @@ func withRegistryLock(userHome string, apply func(string, fs.FileInfo, Registry)
 		return err
 	}
 	defer lock.Close()
-	if err := lockRegistry(lock); err != nil {
+	if err := lockRegistryContext(ctx, lock); err != nil {
 		return err
 	}
 	locked, err := lock.Stat()
@@ -260,11 +279,7 @@ func withRegistryLock(userHome string, apply func(string, fs.FileInfo, Registry)
 	if !os.SameFile(info, locked) || !sameDirectory(dir, locked) {
 		return errors.New("the registry directory changed while acquiring its lock")
 	}
-	r, err := read(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return apply(dir, info, r)
+	return apply(dir, info)
 }
 
 func registerLocked(dir string, info fs.FileInfo, r Registry, root, canonicalRoot string, rootInfo fs.FileInfo,
