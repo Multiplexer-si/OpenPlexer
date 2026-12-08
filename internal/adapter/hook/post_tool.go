@@ -3,12 +3,13 @@ package hook
 import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"slices"
 )
 
 // PostToolTargets translates a confirmed post-tool result with the same target
 // parser used by the portable pre-tool check.
 func (a Agent) PostToolTargets(input []byte, call Call) []WriteTarget {
-	if call.Event != postToolEvent || a.PostSuccess == nil || a.Tools[call.Tool] == nil {
+	if call.Event != postToolEvent || !slices.Contains(a.PostTools, call.Tool) || a.PostSuccess == nil || a.Tools[call.Tool] == nil {
 		return nil
 	}
 	// These are the fields in the recorded Codex PostToolUse envelope.

@@ -205,10 +205,11 @@ func lifecycleCommand(doc *jsonedit.Doc, handler jsonedit.Node, command, agent, 
 
 // ClaimHandlers returns the observer hooks for the agent's supported writes.
 func (a Agent) ClaimHandlers(executable string) []Handler {
-	return []Handler{
-		{Agent: a.Name, Event: postToolEvent, Matcher: a.PostMatcher,
-			Command: shellQuote(executable) + " hook " + a.Name + " " + PostTool, Timeout: 2},
-		{Agent: a.Name, Event: sessionEndEvent,
-			Command: shellQuote(executable) + " hook " + a.Name + " " + SessionEnd, Timeout: 2},
+	prefix := shellQuote(executable) + " hook " + a.Name + " "
+	var handlers []Handler
+	if len(a.PostTools) != 0 {
+		handlers = append(handlers, Handler{Agent: a.Name, Event: postToolEvent,
+			Matcher: strings.Join(a.PostTools, "|"), Command: prefix + PostTool, Timeout: 2})
 	}
+	return append(handlers, Handler{Agent: a.Name, Event: sessionEndEvent, Command: prefix + SessionEnd, Timeout: 2})
 }

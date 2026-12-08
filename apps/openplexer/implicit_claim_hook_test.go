@@ -50,6 +50,31 @@ func TestClaimHookRejectsUnknownCodexFields(t *testing.T) {
 	}
 }
 
+func TestClaimHookClaudeRecordingRequired(t *testing.T) {
+	c, _, home, root, cwd := claimHookFixture(t, "claude-code")
+	agent, _ := adapter.Lookup("claude-code")
+	settings := agent.ProjectFile(root)
+	// Simulate a project that installed a managed matcher before the recording gate.
+	var doc struct{ Hooks map[string]json.RawMessage }
+	readJSON(t, settings, &doc)
+	doc.Hooks["PostToolUse"] = json.RawMessage(`[{"matcher":"Edit|NotebookEdit|Write","hooks":[{"type":"command","command":"openplexer hook claude-code post-tool --project-home","timeout":2},{"type":"command","command":"other-hook","timeout":2}]}]`)
+	old, err := json.Marshal(map[string]any{"hooks": doc.Hooks})
+	if err != nil {
+		t.Fatal("could not construct the older hook settings")
+	}
+	writeFile(t, settings, string(old))
+	c.must(exitOK, "install", "claude-code", "--project", root)
+	installed := readFile(t, settings)
+	if strings.Contains(installed, "openplexer hook claude-code post-tool") || !strings.Contains(installed, "other-hook") {
+		t.Error("reinstall did not remove only the unrecorded managed matcher")
+	}
+	c.stdin = claimHookPayload(t, cwd, "session", "PostToolUse", "Write", map[string]string{"file_path": "changed"}, map[string]string{"filePath": "changed", "type": "create"})
+	c.must(exitOK, "hook", "claude-code", "post-tool", "--project-home")
+	if _, err := os.Stat(filepath.Join(home, "room-claims")); !os.IsNotExist(err) {
+		t.Fatal("unrecorded Claude Code matcher queued a claim through a direct invocation")
+	}
+}
+
 func TestClaimHookInstallAndRemove(t *testing.T) {
 	for _, vendor := range []string{"claude-code", "codex"} {
 		t.Run(vendor, func(t *testing.T) {
@@ -72,6 +97,12 @@ func TestClaimHookInstallAndRemove(t *testing.T) {
 			readJSON(t, path, &doc)
 			for event, stage := range map[string]string{"PostToolUse": "post-tool", "SessionEnd": "session-end"} {
 				groups := doc.Hooks[event]
+				if stage == "post-tool" && vendor == "claude-code" {
+					if len(groups) != 0 {
+						t.Error("installer enabled unrecorded Claude Code post-tool matchers")
+					}
+					continue
+				}
 				if len(groups) != 1 || len(groups[0].Hooks) != 1 {
 					t.Errorf("%s did not have one managed handler", event)
 					continue
@@ -131,7 +162,6 @@ func TestClaimHookPayloads(t *testing.T) {
 				post("Write", map[string]string{"file_path": filepath.Join(user, "outside")}, map[string]string{
 					"filePath": filepath.Join(user, "outside"), "type": "create",
 				})
-				want["referent"], want["src/edit"], want["src/note.ipynb"] = true, true, true
 			} else {
 				summary := "Wall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\nM moved\nM link\nD removed\nD removed-link\n"
 				patch := "*** Begin Patch\n*** Update File: old-link\n*** Move to: moved\n@@\n-a\n+" + private +
@@ -145,7 +175,7 @@ func TestClaimHookPayloads(t *testing.T) {
 			post("Bash", map[string]string{"command": "touch shell-created"}, map[string]string{"stdout": ""})
 			dir := filepath.Join(home, "room-claims")
 			items, err := os.ReadDir(dir)
-			if err != nil || len(items) != len(want) {
+			if err != nil && !(os.IsNotExist(err) && len(want) == 0) || len(items) != len(want) {
 				t.Fatalf("got %d queued claims, want %d covered successful writes", len(items), len(want))
 			}
 			for _, item := range items {

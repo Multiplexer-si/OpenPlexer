@@ -15,7 +15,7 @@ var Agent = hook.Agent{
 		"Bash":        hook.ShellTool,
 		"apply_patch": applyPatch,
 	},
-	PostMatcher:  "apply_patch",
+	PostTools:    []string{"apply_patch"},
 	PostSuccess:  postSuccess,
 	UserDirEnv:   "CODEX_HOME",
 	ConfigDir:    ".codex",

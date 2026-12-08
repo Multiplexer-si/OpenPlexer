@@ -75,7 +75,7 @@ A member who creates a claim through the hub API sends an agent identity, an ite
 
 ### Implicit claims
 
-Room context is off by default. With it enabled, a successful covered file tool can queue a claim for each safe literal path. The hook stores those paths and the session's Room binding locally. The daemon sends the requests on its one-second tick. A write with 120 seconds or less on a live lease can renew it. The hub keeps the original create response for 24 hours so a retry can recover the same lease. A renewal adds no Room event. Session end uses the saved binding even if the checkout registration has changed.
+Room context is off by default. With it enabled, a confirmed Codex `apply_patch` can queue a claim for each safe literal path. Claude Code collection is disabled pending recordings of the pinned tool results. The hook stores those paths and the session's Room binding locally. The daemon sends the requests on its one-second tick. A write with 120 seconds or less on a live lease can renew it. The hub keeps the original create response for 24 hours so a retry can recover the same lease. A renewal adds no Room event. Session end uses the saved binding even if the checkout registration has changed.
 
 Only the path and the fixed claim fields above leave the machine. The hook sends no absolute paths, command text, patches, tool results, or file contents. The local list of recent paths stays on the machine. [Implicit claim design](agent-context-design.md#3-implicit-claims-from-writes-151)
 

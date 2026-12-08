@@ -321,10 +321,10 @@ func (l *layout) repoint(text []byte, h Handler) ([]byte, Change, error) {
 // it removes each emptied container and keeps the top level. remove tells the
 // caller to delete the file.
 func Uninstall(text []byte, agent string, added Level) (out []byte, remove bool, change Change, err error) {
-	return uninstall(text, agent, added, nil)
+	return uninstall(text, agent, added, nil, "")
 }
 
-func uninstall(text []byte, agent string, added Level, levels map[string]Level) (out []byte, remove bool, change Change, err error) {
+func uninstall(text []byte, agent string, added Level, levels map[string]Level, stage string) (out []byte, remove bool, change Change, err error) {
 	if added == AddedUnknown {
 		added = AddedHooksObject
 	}
@@ -336,6 +336,9 @@ func uninstall(text []byte, agent string, added Level, levels map[string]Level) 
 		l, err := inspect(cur, agent, preToolUse)
 		if err != nil {
 			return nil, false, Unchanged, err
+		}
+		if stage != "" {
+			l.ours = slices.DeleteFunc(l.ours, func(o ours) bool { return o.stage != stage })
 		}
 		if len(l.ours) == 0 {
 			return cur, false, change, nil

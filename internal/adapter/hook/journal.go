@@ -167,6 +167,19 @@ func (j Journal) install(path string, h Handler, root string, publish func() err
 				change = editChange
 			}
 		}
+		// SessionEnd can stay installed for old leases when post-tool
+		// collection is disabled pending a recording for this agent.
+		if slices.ContainsFunc(handlers, func(h Handler) bool { return h.Event == sessionEndEvent }) &&
+			!slices.ContainsFunc(handlers, func(h Handler) bool { return h.Event == postToolEvent }) {
+			edited, _, editChange, err := uninstall(out, h.Agent, was.Added, map[string]Level{PostTool: was.PostAdded}, PostTool)
+			if err != nil {
+				return nil, false, Unchanged, err
+			}
+			out, next.PostAdded = edited, AddedUnknown
+			if change == Unchanged {
+				change = editChange
+			}
+		}
 		var err error
 		if !known || was != next {
 			err = j.put(next)
@@ -220,7 +233,7 @@ func (j Journal) Uninstall(path, agent string) (Change, error) {
 		}
 		return uninstall(text, agent, was.Added, map[string]Level{
 			SessionStart: was.SessionAdded, PostTool: was.PostAdded, SessionEnd: was.EndAdded,
-		})
+		}, "")
 	}, nil)
 	if err != nil {
 		return Unchanged, fmt.Errorf("%w. The file is unchanged", err)

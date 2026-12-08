@@ -138,6 +138,8 @@ func (c command) install(args []string) int {
 		fmt.Fprintf(c.stdout, "installed the OpenPlexer hook of %s in %s\n", agent.Name, path)
 	case hook.Repointed:
 		fmt.Fprintf(c.stdout, "pointed the OpenPlexer hook of %s in %s at %s\n", agent.Name, path, executable)
+	case hook.Removed:
+		fmt.Fprintf(c.stdout, "updated the OpenPlexer hooks of %s in %s\n", agent.Name, path)
 	default:
 		fmt.Fprintf(c.stdout, "the OpenPlexer hook of %s is already in %s, so nothing changed\n", agent.Name, path)
 	}

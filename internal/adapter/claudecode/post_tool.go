@@ -33,8 +33,7 @@ func postSuccess(call hook.Call, response []byte) bool {
 			return false
 		}
 	case "Edit":
-		raw := result["structuredPatch"]
-		if raw.Kind() != '[' {
+		if !validEditPatch(result["structuredPatch"]) {
 			return false
 		}
 	case "NotebookEdit":
@@ -64,4 +63,33 @@ func postSuccess(call hook.Call, response []byte) bool {
 		return call.Cwd + string(filepath.Separator) + path
 	}
 	return absolute(before) == absolute(after)
+}
+
+func validEditPatch(raw jsontext.Value) bool {
+	var hunks []struct {
+		OldStart *int      `json:"oldStart"`
+		OldLines *int      `json:"oldLines"`
+		NewStart *int      `json:"newStart"`
+		NewLines *int      `json:"newLines"`
+		Lines    []*string `json:"lines"`
+	}
+	if json.Unmarshal(raw, &hunks, json.RejectUnknownMembers(true)) != nil || len(hunks) == 0 {
+		return false
+	}
+	for _, hunk := range hunks {
+		for _, number := range []*int{hunk.OldStart, hunk.OldLines, hunk.NewStart, hunk.NewLines} {
+			if number == nil || *number < 0 {
+				return false
+			}
+		}
+		if len(hunk.Lines) == 0 {
+			return false
+		}
+		for _, line := range hunk.Lines {
+			if line == nil {
+				return false
+			}
+		}
+	}
+	return true
 }

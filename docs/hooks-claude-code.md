@@ -104,7 +104,7 @@ Run `openplexer policy status` to see the last hub confirmation, the age limit, 
 
 ## Implicit claim inputs
 
-For an opted-in Room home, the claim hook consumes `PostToolUse` for `Write`, `Edit`, and `NotebookEdit`. It checks the tool response for the matching file or notebook path. Write reports a create or update. Edit returns a structured patch. NotebookEdit reports the edit mode and updated notebook and can return an error field. The hook skips ambiguous outputs and errors. `SessionEnd` carries the same `session_id` used by the write. Synthetic inputs cover all three tools and session end. The 2.1.327 live claim hook payloads still need a recording. [Claude Code hook input](https://code.claude.com/docs/en/hooks#posttooluse-input) · [Claude Code tool outputs](https://code.claude.com/docs/en/agent-sdk/typescript#tool-output-types)
+Claude Code implicit claim collection is disabled pending recordings of the 2.1.327 `PostToolUse` results for `Write`, `Edit`, and `NotebookEdit`. Reinstalling removes any older managed Claude Code post-tool entry. `SessionEnd` stays installed and uses the saved `session_id` to close any existing claims. Synthetic tests check the recording gate, the structure of an Edit patch, and session end. [Claude Code hook input](https://code.claude.com/docs/en/hooks#posttooluse-input) · [Claude Code tool outputs](https://code.claude.com/docs/en/agent-sdk/typescript#tool-output-types)
 
 ## Remove
 
