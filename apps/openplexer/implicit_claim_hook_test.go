@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -174,7 +175,7 @@ func TestClaimHookPayloads(t *testing.T) {
 			}
 			post("Bash", map[string]string{"command": "touch shell-created"}, map[string]string{"stdout": ""})
 			dir := filepath.Join(home, "room-claims")
-			items, err := os.ReadDir(dir)
+			items, err := readClaimJobFiles(dir)
 			if err != nil && !(os.IsNotExist(err) && len(want) == 0) || len(items) != len(want) {
 				t.Fatalf("got %d queued claims, want %d covered successful writes", len(items), len(want))
 			}
@@ -210,6 +211,13 @@ func TestClaimHookPayloads(t *testing.T) {
 			}
 		})
 	}
+}
+
+func readClaimJobFiles(dir string) ([]os.DirEntry, error) {
+	entries, err := os.ReadDir(dir)
+	return slices.DeleteFunc(entries, func(entry os.DirEntry) bool {
+		return entry.Type() != 0 || filepath.Ext(entry.Name()) != ".json"
+	}), err
 }
 
 func claimHookFixture(t *testing.T, vendor string) (cli, string, string, string, string) {
