@@ -59,6 +59,8 @@ const overlap = {
   expected: { oneOf: [strict({ overlap: { type: "boolean" } }), strict({ throws: { const: true } })] },
   informational: strict({ error: { type: "string" } }),
 };
+const roomEvents: Schema = { type: "array", items: { $ref: schemaId("room", "room-event") } };
+const receiveTimes: Schema = { type: "array", items: { type: "string", format: "date-time", pattern: "Z$" } };
 const OVERLAP_THROWS = "An `expected` of `throws` means that the reference returns no result, and an implementation must report an overlap.";
 
 const OPERATIONS: Record<string, Operation> = {
@@ -112,8 +114,8 @@ const OPERATIONS: Record<string, Operation> = {
   },
   "active-claims": {
     contract: ["room"],
-    description: "Apply the events in `input.events`, in the order given, to the claims of one Room, and list the claims that are active at `input.now`. The receiver gets every event at `input.now`.",
-    input: strict({ events: { type: "array", items: { $ref: schemaId("room", "room-event") } }, now: { type: "string" } }),
+    description: "Apply the events in `input.events`, in the order given, to the claims of one Room, and list the claims that are active at `input.now`. Optional `input.received_at` gives one UTC receive time per event. Otherwise every event arrives at `input.now`.",
+    input: strict({ events: roomEvents, now: { type: "string" }, received_at: receiveTimes }, ["events", "now"]),
     expected: strict({
       claims: {
         type: "array",
@@ -124,6 +126,24 @@ const OPERATIONS: Record<string, Operation> = {
           expires_at: { type: "string" },
           agent_session_id: { type: "string" },
           agent_vendor: { type: "string" },
+        }),
+      },
+    }),
+  },
+  "decisions-in-force": {
+    contract: ["room"],
+    description: "Apply ordered events of one Room and list the source fields of settled decisions in effective sequence order. Optional `input.received_at` supplies one UTC fallback time per event.",
+    input: strict({ events: roomEvents, received_at: receiveTimes }, ["events"]),
+    expected: strict({
+      decisions: {
+        type: "array",
+        items: strict({
+          id: { type: "string" },
+          seq,
+          at: { type: "string", format: "date-time", pattern: "Z$" },
+          member: { type: "string" },
+          agent_id: { type: "string" },
+          vendor: { type: "string" },
         }),
       },
     }),
@@ -252,9 +272,12 @@ export function fixtureFileSchema(): Json {
     allOf: [
       ...Object.entries(OPERATIONS).map(([name, op]) => rule(name, op)),
       {
-        if: { properties: { operation: { enum: ["verify-checkpoints", "validate-denial-time", "fingerprint-jwks"] } } },
+        if: { properties: { operation: { enum: ["verify-checkpoints", "validate-denial-time", "fingerprint-jwks", "decisions-in-force"] } } },
         then: { properties: { reference: false } },
-        else: { required: ["reference"] },
+        else: {
+          if: { properties: { operation: { not: { const: "active-claims" } } } },
+          then: { required: ["reference"] },
+        },
       },
     ],
     $defs: {

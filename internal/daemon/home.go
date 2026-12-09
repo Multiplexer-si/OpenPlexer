@@ -36,6 +36,8 @@ type config struct {
 	Token               string `json:"token,omitempty"`
 	MaxPolicyAgeSeconds int    `json:"max_policy_age_seconds,omitempty"`
 	HubTrustRevision    string `json:"hub_trust_revision,omitempty"`
+	RoomContext         bool   `json:"room_context"`
+	RoomContextEpoch    string `json:"room_context_epoch,omitempty"`
 }
 
 func (c config) staleAfter() time.Duration {
@@ -104,6 +106,7 @@ func readConfig(home string) (config, error) {
 		"member_id": &c.MemberID, "stale_after_days": &c.StaleAfterDays,
 		"hub_url": &c.HubURL, "project_id": &c.ProjectID, "token": &c.Token,
 		"max_policy_age_seconds": &maxAge, "hub_trust_revision": &c.HubTrustRevision,
+		"room_context": &c.RoomContext, "room_context_epoch": &c.RoomContextEpoch,
 	})
 	if err != nil {
 		return config{}, err
@@ -236,6 +239,8 @@ type Settings struct {
 	ProjectID           string
 	Token               string
 	MaxPolicyAgeSeconds int
+	// RoomContext changes the hub home opt-in when set.
+	RoomContext *bool
 }
 
 // Configure applies a change to the configuration in the home directory.
@@ -310,16 +315,26 @@ func configureSettings(home string, change Settings, publish func() error) error
 		keysChanged = !bytes.Equal(previous, change.KeySet)
 		files = append(files, settingsFile{keysFile, change.KeySet})
 	}
-	if next.hasHubSettings() && (next.Token != current.Token || keysChanged) {
+	trustChanged := next.hasHubSettings() && (next.Token != current.Token || keysChanged)
+	if trustChanged {
 		// Restoring an earlier pin or credential must not revive its confirmation.
 		next.HubTrustRevision = rand.Text()
+	}
+	if err := next.updateRoomContext(change.RoomContext, trustChanged); err != nil {
+		return err
 	}
 	if next != current {
 		data, err := json.MarshalIndent(next, "", "  ")
 		if err != nil {
 			return err
 		}
-		files = append(files, settingsFile{configFile, append(data, '\n')})
+		settings := settingsFile{configFile, append(data, '\n')}
+		if current.RoomContext && current.RoomContextEpoch != next.RoomContextEpoch {
+			// Invalidate the old view before publishing a changed key set.
+			files = append([]settingsFile{settings}, files...)
+		} else {
+			files = append(files, settings)
+		}
 	}
 	if publish != nil {
 		if len(files) == 0 {
@@ -334,7 +349,14 @@ func configureSettings(home string, change Settings, publish func() error) error
 			}
 		}
 	}
-	return saveSettings(home, files, publish)
+	if err := saveSettings(home, files, publish); err != nil {
+		return err
+	}
+	if current.RoomContext && current.RoomContextEpoch != next.RoomContextEpoch ||
+		change.RoomContext != nil && !*change.RoomContext {
+		return cleanupRoomContext(home)
+	}
+	return nil
 }
 
 type settingsFile struct {
@@ -344,7 +366,7 @@ type settingsFile struct {
 
 func saveSettings(home string, files []settingsFile, publish func() error) (err error) {
 	written := 0
-	if publish != nil {
+	if publish != nil || len(files) > 1 {
 		backup, backupErr := os.MkdirTemp(home, ".configure-")
 		if backupErr != nil {
 			return backupErr

@@ -566,7 +566,7 @@
         ]
       },
       "then": {
-        "description": "Apply the events in `input.events`, in the order given, to the claims of one Room, and list the claims that are active at `input.now`. The receiver gets every event at `input.now`.",
+        "description": "Apply the events in `input.events`, in the order given, to the claims of one Room, and list the claims that are active at `input.now`. Optional `input.received_at` gives one UTC receive time per event. Otherwise every event arrives at `input.now`.",
         "properties": {
           "cases": {
             "items": {
@@ -630,11 +630,121 @@
                     },
                     "now": {
                       "type": "string"
+                    },
+                    "received_at": {
+                      "items": {
+                        "format": "date-time",
+                        "pattern": "Z$",
+                        "type": "string"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": [
                     "events",
                     "now"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "contract": {
+            "enum": [
+              "room"
+            ]
+          },
+          "schema": false,
+          "shared": false
+        },
+        "required": []
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "decisions-in-force"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {
+        "description": "Apply ordered events of one Room and list the source fields of settled decisions in effective sequence order. Optional `input.received_at` supplies one UTC fallback time per event.",
+        "properties": {
+          "cases": {
+            "items": {
+              "properties": {
+                "expected": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "decisions": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "agent_id": {
+                            "type": "string"
+                          },
+                          "at": {
+                            "format": "date-time",
+                            "pattern": "Z$",
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "member": {
+                            "type": "string"
+                          },
+                          "seq": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "vendor": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "seq",
+                          "at",
+                          "member",
+                          "agent_id",
+                          "vendor"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "decisions"
+                  ],
+                  "type": "object"
+                },
+                "informational": false,
+                "input": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "events": {
+                      "items": {
+                        "$ref": "urn:openplexer:spec:room:v1:room-event"
+                      },
+                      "type": "array"
+                    },
+                    "received_at": {
+                      "items": {
+                        "format": "date-time",
+                        "pattern": "Z$",
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "events"
                   ],
                   "type": "object"
                 }
@@ -1363,9 +1473,20 @@
     },
     {
       "else": {
-        "required": [
-          "reference"
-        ]
+        "if": {
+          "properties": {
+            "operation": {
+              "not": {
+                "const": "active-claims"
+              }
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "reference"
+          ]
+        }
       },
       "if": {
         "properties": {
@@ -1373,7 +1494,8 @@
             "enum": [
               "verify-checkpoints",
               "validate-denial-time",
-              "fingerprint-jwks"
+              "fingerprint-jwks",
+              "decisions-in-force"
             ]
           }
         }
@@ -1418,6 +1540,7 @@
         "path-sets-overlap",
         "deliver",
         "active-claims",
+        "decisions-in-force",
         "close-code",
         "canonicalize",
         "verify-chain",

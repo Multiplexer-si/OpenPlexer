@@ -138,22 +138,32 @@ func TestRestoreThenDuplicate(t *testing.T) {
 
 func TestAClaimWithAnAtThatIsNotReadCountsFromItsArrival(t *testing.T) {
 	body := `{"item":"i","paths":["a/**"],"intent":"x","ttl_seconds":60}`
-	r := NewReceiver()
-	r.Receive([]byte(eventFrame("mis", 1, strings.Replace(eventPayload("claim", 1, body), statusAt, `"at":"2026-01-15"`, 1))), arrival)
-	if got := r.Claims("mis", arrival.Add(59*time.Second)); len(got) != 1 || !got[0].ExpiresAt.Equal(arrival.Add(time.Minute)) {
-		t.Errorf("claims = %+v, want one that expires a minute after the frame arrived", got)
-	}
-	if got := r.Claims("mis", arrival.Add(time.Minute)); len(got) != 0 {
-		t.Errorf("claims at the expiry = %+v, want none", got)
+	for _, at := range []string{"2026-01-15", "2026-01-15T1:00:00Z", "2026-01-15T01:00:00,5Z", "2026-01-15T01:00:00+24:00", "2026-01-15T01:00:00+00:60"} {
+		t.Run(at, func(t *testing.T) {
+			r := NewReceiver()
+			payload := strings.Replace(eventPayload("claim", 1, body), statusAt, `"at":`+strconv.Quote(at), 1)
+			if _, ok := r.Receive([]byte(eventFrame("mis", 1, payload)), arrival).(Deliver); !ok {
+				t.Fatal("the receiver did not deliver the claim with an unreadable at")
+			}
+			expiry := arrival.Add(time.Minute)
+			for _, now := range []time.Time{arrival, expiry.Add(-time.Millisecond)} {
+				if got := r.Claims("mis", now); len(got) != 1 || !got[0].ExpiresAt.Equal(expiry) {
+					t.Errorf("claims at %v = %+v, want one that expires at %v", now, got, expiry)
+				}
+			}
+			if got := r.Claims("mis", expiry); len(got) != 0 {
+				t.Errorf("claims at the expiry = %+v, want none", got)
+			}
+		})
 	}
 }
 
 func TestAClaimWithTheLargestTTLIsActive(t *testing.T) {
 	body := `{"item":"i","paths":["a/**"],"intent":"x","ttl_seconds":9007199254740991}`
-	held := reduceClaim(nil, mustEvent(t, eventPayload("claim", 1, body)), arrival)
+	events := []ReceivedEvent{{Event: mustEvent(t, eventPayload("claim", 1, body)), ReceivedAt: arrival}}
 	far := time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
-	if got := active(held, far); len(got) != 1 {
-		t.Errorf("a claim with the largest ttl_seconds is not active in the year 9999: %+v", held)
+	if got := ActiveClaims(events, far); len(got) != 1 {
+		t.Errorf("a claim with the largest ttl_seconds is not active in the year 9999: %+v", got)
 	}
 }
 

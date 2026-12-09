@@ -118,7 +118,7 @@ A fixture file is a JSON document that lists cases for one operation of one cont
 | `version` | The version of the contract. |
 | `operation` | What an implementation does with each case. The table below lists the operations. |
 | `description` | What the file covers. |
-| `reference` | The commit of the reference and the source files that the cases exercise. The checkpoint, denial time, and key fingerprint fixtures omit this field. |
+| `reference` | The commit of the reference and the source files that the cases exercise. Checkpoints, denial time, key fingerprints, and the authored Room view cases omit this field. |
 | `schema` | For `validate` only: the `$id` of the schema under test. |
 | `shared` | Input that every case of the file shares. |
 | `cases` | The cases. |
@@ -144,7 +144,8 @@ To run a case, do the operation on `shared` and `input`, and compare the whole r
 | `patterns-overlap` | room | None | Two patterns, `a` and `b` | `overlap`, or `throws` |
 | `path-sets-overlap` | room | None | Two lists of patterns, `a` and `b` | `overlap`, or `throws` |
 | `deliver` | room | None | `since`, and `steps`: stored events that the hub replays, new events, and the end of the replay | `sent`, the `seq` of each event that the hub sends, and `last_seq` |
-| `active-claims` | room | None | `events`, in the order that a receiver accepts them, and `now`, the time at which it accepts them and lists the claims | `claims`, the active claims in the order of their events |
+| `active-claims` | room | None | Ordered `events`, evaluation time `now`, and optional `received_at` times in event order | `claims`, the active claims in the order of their events |
+| `decisions-in-force` | room | None | Ordered `events` and optional `received_at` times in event order | `decisions`, the settled decision sources in effective sequence order |
 | `close-code` | room | None | `code`, the code of an error | `close_code`, the close code that the hub sends after the error, or null if it keeps the connection |
 | `canonicalize` | canonical-json | None | `json`, a JSON text | `canonical`, and `sha256` of its UTF-8 bytes |
 | `verify-chain` | audit | None | `records`, in chain order | A chain verification result |
