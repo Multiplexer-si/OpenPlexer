@@ -99,6 +99,22 @@ func TestPrivacyGuideTrustModelAnchors(t *testing.T) {
 	}
 }
 
+func TestRoomTrustModelAttribution(t *testing.T) {
+	trust, err := os.ReadFile(filepath.Join(moduleRoot, "docs/trust-model.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(trust), "\n### Phase 7 Room context design\n")
+	section, _, _ = strings.Cut(section, "\n### ")
+	if strings.Contains(section, "authenticated member and session") ||
+		!strings.Contains(section, "authenticated member") || !strings.Contains(section, "reported agent ID") {
+		t.Error("Room trust model must distinguish the authenticated member from the reported agent ID")
+	}
+	if !strings.Contains(section, "`[omitted]`") {
+		t.Error("Room trust model must describe the attribution omission marker")
+	}
+}
+
 func headingAnchors(markdown string) map[string]bool {
 	// The trust model uses Markdown headings with unique slugs.
 	anchors := make(map[string]bool)
