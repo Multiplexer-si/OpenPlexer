@@ -11,6 +11,8 @@ import (
 type Agent struct {
 	Name         string
 	Tools        Tools
+	PostTools    []string // tools with a recorded post-tool contract
+	PostSuccess  func(Call, []byte) bool
 	UserDirEnv   string
 	ConfigDir    string
 	HookFile     string

@@ -102,6 +102,10 @@ When a covered action needs stale or rejected hub policy, the hook tries to sync
 
 Run `openplexer policy status` to see the last hub confirmation, the age limit, and the daemon heartbeat. Run `openplexer policy sync` for the affected home to recover. For a different home, run `openplexer --home <dir> policy sync`. A local-only home keeps using a verified file bundle after its advisory age passes. It makes no hub refresh requests. [Configure the age limit](local-policy.md#offline-and-stale)
 
+## Implicit claim inputs
+
+Claude Code implicit claim collection is disabled pending recordings of the 2.1.327 `PostToolUse` results for `Write`, `Edit`, and `NotebookEdit`. Reinstalling removes any older managed Claude Code post-tool entry. `SessionEnd` stays installed and uses the saved `session_id` to close any existing claims. Synthetic tests check the recording gate, the structure of an Edit patch, and session end. [Claude Code hook input](https://code.claude.com/docs/en/hooks#posttooluse-input) · [Claude Code tool outputs](https://code.claude.com/docs/en/agent-sdk/typescript#tool-output-types)
+
 ## Remove
 
 1. Run `openplexer uninstall claude-code`, with the same `--scope`, `--project`, or `--file` as the install.

@@ -3,7 +3,7 @@ import envelopes from "../../../spec/room/v1/fixtures/validate-envelope.json?raw
 import events from "../../../spec/room/v1/fixtures/validate-room-event.json?raw";
 import denialTimes from "../../../spec/room/v1/fixtures/validate-denial-time.json?raw";
 import type { JsonValue } from "../src/canonical";
-import { decodeRoomJSON, denialDecidedAt, encodeRoomJSON, parseEventPost, validateEnvelope, validateEvent } from "../src/room-wire";
+import { decodeRoomJSON, denialDecidedAt, encodeRoomJSON, parseClaimPost, parseEventPost, validateEnvelope, validateEvent } from "../src/room-wire";
 
 type Case = { name: string; input: JsonValue; expected: { valid: boolean } };
 
@@ -57,4 +57,18 @@ test("keeps deep extension arrays within the Room JSON limit", () => {
   expect(encodeRoomJSON(post.body)).toBe('{"extension":' + extension + ',"summary":""}');
   expect(() => encodeRoomJSON({ body: post.body }, 2)).toThrow("Room JSON exceeds 10000 levels");
   expect(() => parseEventPost(utf8.encode(body + "[[" + extension + "]]}}"))).toThrow("is not valid JSON");
+});
+
+test("keyed claim requests reject duplicate, unknown, and case-alias members", () => {
+  const claim = '{"agent":{"id":"session","vendor":"codex"},"item":"work","paths":["src/main.go"],"intent":"edit"';
+  for (const [extra, reason] of [
+    [',"implicit":true,"implicit":false', "contains a duplicate member"],
+    [',"Implicit":true', "contains an unexpected member"],
+    [',"extra":null', "contains an unexpected member"],
+  ]) {
+    expect(() => parseClaimPost(utf8.encode(claim + extra + "}"), true)).toThrow(reason);
+  }
+  expect(parseClaimPost(utf8.encode(claim + ',"implicit":true,"ttl_seconds":6e2}'), true))
+    .toMatchObject({ implicit: true, ttl: 600 });
+  expect(parseClaimPost(utf8.encode(claim + ',"Implicit":true}')).implicit).toBeUndefined();
 });

@@ -191,6 +191,22 @@ export const schemaMigrations: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS audit_policy_history ON audit_records (target, seq) WHERE action = 'policy.updated';
     `,
   },
+  {
+    // Version 6 was used by the first claim receipt migration.
+    version: 7,
+    sql: `
+      CREATE TABLE IF NOT EXISTS claim_receipts (
+        room_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        key TEXT NOT NULL,
+        request_json TEXT NOT NULL,
+        response_json TEXT NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (room_id, member_id, key)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS claim_receipts_expiry ON claim_receipts (expires_at_ms);
+    `,
+  },
 ];
 
 export function migrate(storage: HubStorage, migrations = schemaMigrations): number {

@@ -1,6 +1,7 @@
 package hubconformance
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"reflect"
@@ -91,9 +92,60 @@ func (f *fixture) claims(t *testing.T) {
 			if len(conflicts) != 0 {
 				t.Fatal("an uncontested claim reported conflicts")
 			}
+			checkImplicitFlag(t, event, tc.ttl == 600)
 			f.call(t, post, path+"/"+claim.ID+"/release", f.member, releasePost, http.StatusOK)
 			f.requireRelease(t, claim, event.Seq(), "done")
 		}
+	})
+	t.Run("keyed-implicit-claim", func(t *testing.T) {
+		key := "implicit-" + f.missing
+		short := strings.TrimSuffix(claimPost, "}") + `,"implicit":true,"ttl_seconds":1}`
+		send := func(body string, want int) response {
+			t.Helper()
+			res, err := f.send(t.Context(), post, path, f.member, body, key)
+			if err != nil {
+				t.Fatal("keyed claim request did not complete")
+			}
+			res.expect(t, post, path, want)
+			return res
+		}
+		first := send(short, http.StatusOK)
+		claim, event, _ := claimReply(t, first, id, 1, "shared")
+		checkImplicitFlag(t, event, true)
+		expired := claim
+		created := f.readAudit(t)
+		checkClaimAudit(t, created, expired, "claim.created")
+		time.Sleep(1250 * time.Millisecond)
+		retry := send(strings.TrimSuffix(short, "}")+`,"mode":"shared"}`, http.StatusOK)
+		if !bytes.Equal(first.body, retry.body) {
+			t.Fatal("retry did not return the original lease and event")
+		}
+		f.requireRelease(t, claim, event.Seq(), "expired")
+		swept := f.readAudit(t, created.checkpoint)
+		checkClaimAudit(t, swept, expired, "claim.expired", "claim.created")
+		mismatch := send(strings.TrimSuffix(short, "}")+`,"mode":"exclusive"}`, http.StatusConflict)
+		if string(mismatch.body) != "{\"error\":\"idempotency key already used for a different claim\"}\n" {
+			t.Fatal("key mismatch did not return the fixed error")
+		}
+		f.requireRelease(t, claim, event.Seq(), "expired")
+
+		implicit := strings.TrimSuffix(claimPost, "}") + `,"implicit":true}`
+		second := f.call(t, post, path, f.member, implicit, http.StatusOK)
+		claim, event, _ = claimReply(t, second, id, 600, "shared")
+		prefix := path + "/" + claim.ID
+		var renewed lease
+		decodeWire(t, f.call(t, post, prefix+"/renew", f.member, renewPost, http.StatusOK).body, &renewed)
+		if renewed.ID != claim.ID || renewed.Expires.Equal(claim.Expires) {
+			t.Fatal("implicit renewal did not update the issued lease")
+		}
+		if len(f.replay(t, id, cursor(event.Seq()))) != 0 {
+			t.Fatal("implicit renewal appended a Room event")
+		}
+		f.call(t, post, prefix+"/release", f.member, releasePost, http.StatusOK)
+		f.requireRelease(t, claim, event.Seq(), "done")
+		audit := f.readAudit(t)
+		checkClaimAudit(t, audit, expired, "claim.expired", "claim.created")
+		checkClaimAudit(t, audit, renewed, "claim.released", "claim.renewed", "claim.created")
 	})
 	t.Run("cross-project-conflicts", func(t *testing.T) {
 		exclusive := strings.TrimSuffix(claimPost, "}") + `,"mode":"exclusive"}`
@@ -195,4 +247,52 @@ func (f *fixture) claims(t *testing.T) {
 			})
 		}
 	})
+}
+
+func checkImplicitFlag(t *testing.T, event room.Event, want bool) {
+	t.Helper()
+	data, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal("could not encode claim event")
+	}
+	var wire struct {
+		Body struct {
+			Implicit *bool `json:"implicit"`
+		} `json:"body"`
+	}
+	decodeWire(t, data, &wire)
+	if wire.Body.Implicit == nil || *wire.Body.Implicit != want {
+		t.Fatalf("claim event did not carry implicit=%t", want)
+	}
+}
+
+func checkClaimAudit(t *testing.T, audit auditSnapshot, claim lease, want ...string) {
+	t.Helper()
+	var actions []string
+	for _, entry := range audit.entries {
+		if entry.Target != "claim:"+claim.ID {
+			continue
+		}
+		actions = append(actions, entry.Action)
+		if entry.AgentSessionID == nil || *entry.AgentSessionID != claim.Agent.ID || entry.Meta["room_id"] != claim.Room {
+			t.Fatal("claim audit record did not preserve attribution and Room")
+		}
+		if entry.Action == "claim.expired" {
+			if entry.ActorMemberID != nil {
+				t.Fatal("expiry was recorded as a member action")
+			}
+		} else if entry.ActorMemberID == nil || *entry.ActorMemberID != claim.Member {
+			t.Fatal("claim audit record did not attribute the member action")
+		}
+		if entry.Action == "claim.renewed" {
+			if entry.Meta["expires_at"] != claim.Expires.Format(time.RFC3339Nano) {
+				t.Fatal("renew audit record did not preserve expiry")
+			}
+		} else if entry.Meta["event_id"] == nil || entry.Meta["seq"] == nil {
+			t.Fatal("claim audit record did not link its event")
+		}
+	}
+	if !slices.Equal(actions, want) {
+		t.Fatalf("claim audit actions = %v, want %v", actions, want)
+	}
 }

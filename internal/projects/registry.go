@@ -2,6 +2,7 @@
 package projects
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,9 @@ import (
 
 // ErrUnregistered means that no registered root contains the path.
 var ErrUnregistered = errors.New("no registered checkout contains the path")
+
+// SessionEndDirectory holds pending session ends alongside the registry.
+const SessionEndDirectory = "room-claim-ends"
 
 type Project struct {
 	Root string
@@ -231,26 +235,73 @@ func register(userHome, root, home string, createHome bool, apply func(home stri
 }
 
 func withRegistryLock(userHome string, apply func(string, fs.FileInfo, Registry) error) error {
+	return withRegistryDirectory(context.Background(), userHome, func(dir string, info fs.FileInfo) error {
+		r, err := read(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return apply(dir, info, r)
+	})
+}
+
+// WithSessionRegistry serializes session records with project registrations.
+// It can use saved homes even if current project registrations cannot be read.
+func WithSessionRegistry(ctx context.Context, userHome string, apply func(string) error) error {
+	return withRegistryDirectory(ctx, userHome, func(dir string, _ fs.FileInfo) error {
+		return apply(dir)
+	})
+}
+
+// PrepareSessionEndDirectory prepares the private directory for atomic,
+// lock-free writes of per-session end markers.
+func PrepareSessionEndDirectory(userHome string) (string, error) {
+	dir, err := registryDir(userHome)
+	if err != nil {
+		return "", err
+	}
+	if _, err := preparePrivateDirectory(dir); err != nil {
+		return "", err
+	}
+	ends := filepath.Join(dir, SessionEndDirectory)
+	if _, err := preparePrivateDirectory(ends); err != nil {
+		return "", err
+	}
+	return ends, nil
+}
+
+func withRegistryDirectory(ctx context.Context, userHome string, apply func(string, fs.FileInfo) error) error {
 	dir, err := registryDir(userHome)
 	if err != nil {
 		return err
 	}
+	return withDirectoryLock(ctx, dir, apply)
+}
+
+func preparePrivateDirectory(dir string) (fs.FileInfo, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return nil, err
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !info.IsDir() || !ownedWithMode(info, 0o022) {
-		return errors.New("the project registry directory must be writable only by its owner")
+		return nil, errors.New("the project registry directory must be writable only by its owner")
+	}
+	return info, nil
+}
+
+func withDirectoryLock(ctx context.Context, dir string, apply func(string, fs.FileInfo) error) error {
+	info, err := preparePrivateDirectory(dir)
+	if err != nil {
+		return err
 	}
 	lock, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err := lockRegistry(lock); err != nil {
+	if err := lockRegistryContext(ctx, lock); err != nil {
 		return err
 	}
 	locked, err := lock.Stat()
@@ -260,11 +311,7 @@ func withRegistryLock(userHome string, apply func(string, fs.FileInfo, Registry)
 	if !os.SameFile(info, locked) || !sameDirectory(dir, locked) {
 		return errors.New("the registry directory changed while acquiring its lock")
 	}
-	r, err := read(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return apply(dir, info, r)
+	return apply(dir, info)
 }
 
 func registerLocked(dir string, info fs.FileInfo, r Registry, root, canonicalRoot string, rootInfo fs.FileInfo,

@@ -77,6 +77,7 @@ func Run(ctx context.Context, home string, now func() time.Time, receive func(ro
 	var workers sync.WaitGroup
 	workers.Go(func() { pollHub(ctx, home, now, report) })
 	workers.Go(func() { activity.heartbeat(ctx, home, lease, report) })
+	workers.Go(func() { pollClaims(ctx, home, now, report) })
 	defer func() {
 		cancel()
 		workers.Wait()

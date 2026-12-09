@@ -55,6 +55,8 @@ type record struct {
 	Root         string `json:"root,omitempty"`
 	Added        Level  `json:"added"`
 	SessionAdded Level  `json:"session_added,omitempty"`
+	PostAdded    Level  `json:"post_added,omitempty"`
+	EndAdded     Level  `json:"end_added,omitempty"`
 }
 
 func (j Journal) recordPath(agent, file string) string {
@@ -92,8 +94,8 @@ func (j Journal) Install(path string, h Handler, root string, startup ...Handler
 
 // InstallProject keeps a portable pre-tool command and adds any missing
 // portable handler without changing the checkout's registration.
-func (j Journal) InstallProject(path string, h Handler, root string, startup Handler) (Change, bool, error) {
-	return j.install(path, h, root, nil, []Handler{startup}, true)
+func (j Journal) InstallProject(path string, h Handler, root string, startup ...Handler) (Change, bool, error) {
+	return j.install(path, h, root, nil, startup, true)
 }
 
 // InstallAndRegister publishes a portable registration after the hook write.
@@ -133,8 +135,10 @@ func (j Journal) install(path string, h Handler, root string, publish func() err
 					return nil, false, Unchanged, err
 				}
 				target, root = filepath.Join(canonicalRoot, relative), ""
-				handlers[0].Command = "openplexer hook " + h.Agent + " " + PreTool + " --project-home"
-				handlers[1].Command = "openplexer hook " + h.Agent + " " + SessionStart + " --project-home"
+				for i := range handlers {
+					stage := eventStage(handlers[i].Event)
+					handlers[i].Command = "openplexer hook " + h.Agent + " " + stage + " --project-home"
+				}
 			}
 		}
 		out, change := text, Unchanged
@@ -148,13 +152,31 @@ func (j Journal) install(path string, h Handler, root string, publish func() err
 			}
 			out, exists = edited, true
 			if editChange == Added {
-				if handler.Event == sessionStartEvent {
+				switch handler.Event {
+				case sessionStartEvent:
 					next.SessionAdded = added
-				} else {
+				case postToolEvent:
+					next.PostAdded = added
+				case sessionEndEvent:
+					next.EndAdded = added
+				default:
 					next.Added = added
 				}
 			}
 			if editChange == Added || change == Unchanged {
+				change = editChange
+			}
+		}
+		// SessionEnd can stay installed for old leases when post-tool
+		// collection is disabled pending a recording for this agent.
+		if slices.ContainsFunc(handlers, func(h Handler) bool { return h.Event == sessionEndEvent }) &&
+			!slices.ContainsFunc(handlers, func(h Handler) bool { return h.Event == postToolEvent }) {
+			edited, _, editChange, err := uninstall(out, h.Agent, was.Added, map[string]Level{PostTool: was.PostAdded}, PostTool)
+			if err != nil {
+				return nil, false, Unchanged, err
+			}
+			out, next.PostAdded = edited, AddedUnknown
+			if change == Unchanged {
 				change = editChange
 			}
 		}
@@ -209,7 +231,9 @@ func (j Journal) Uninstall(path, agent string) (Change, error) {
 		if !exists {
 			return nil, false, Unchanged, nil
 		}
-		return uninstall(text, agent, was.Added, was.SessionAdded)
+		return uninstall(text, agent, was.Added, map[string]Level{
+			SessionStart: was.SessionAdded, PostTool: was.PostAdded, SessionEnd: was.EndAdded,
+		}, "")
 	}, nil)
 	if err != nil {
 		return Unchanged, fmt.Errorf("%w. The file is unchanged", err)

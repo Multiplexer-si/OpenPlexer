@@ -111,20 +111,24 @@ func (c command) install(args []string) int {
 	if err != nil {
 		return c.fail(fmt.Errorf("the path of this binary is not known, so the hook cannot name it: %w", err))
 	}
-	handler, startup := agent.Handler(executable), agent.SessionHandler(executable)
+	reportUnrecognizedRoomHooks(c, agent.Name, path)
+	handler := agent.Handler(executable)
+	additional := append([]hook.Handler{agent.SessionHandler(executable)}, agent.ClaimHandlers(executable)...)
 	var change hook.Change
 	var keptPortable bool
 	if file.portable {
 		handler.Command += " --project-home"
-		startup.Command += " --project-home"
-		change, err = c.installPortable(root, path, handler, startup)
+		for i := range additional {
+			additional[i].Command += " --project-home"
+		}
+		change, err = c.installPortable(root, path, handler, additional...)
 	} else if file.keepPortable {
-		change, keptPortable, err = c.journal().InstallProject(path, handler, root, startup)
+		change, keptPortable, err = c.journal().InstallProject(path, handler, root, additional...)
 		if keptPortable {
 			executable = "openplexer"
 		}
 	} else {
-		change, err = c.journal().Install(path, handler, root, startup)
+		change, err = c.journal().Install(path, handler, root, additional...)
 	}
 	if err != nil {
 		return c.fail(err)
@@ -134,6 +138,8 @@ func (c command) install(args []string) int {
 		fmt.Fprintf(c.stdout, "installed the OpenPlexer hook of %s in %s\n", agent.Name, path)
 	case hook.Repointed:
 		fmt.Fprintf(c.stdout, "pointed the OpenPlexer hook of %s in %s at %s\n", agent.Name, path, executable)
+	case hook.Removed:
+		fmt.Fprintf(c.stdout, "updated the OpenPlexer hooks of %s in %s\n", agent.Name, path)
 	default:
 		fmt.Fprintf(c.stdout, "the OpenPlexer hook of %s is already in %s, so nothing changed\n", agent.Name, path)
 	}
@@ -149,7 +155,7 @@ func (c command) install(args []string) int {
 	return exitOK
 }
 
-func (c command) installPortable(root, path string, handler, startup hook.Handler) (hook.Change, error) {
+func (c command) installPortable(root, path string, handler hook.Handler, additional ...hook.Handler) (hook.Change, error) {
 	user, err := os.UserHomeDir()
 	if err != nil {
 		return hook.Unchanged, err
@@ -163,7 +169,7 @@ func (c command) installPortable(root, path string, handler, startup hook.Handle
 			}
 		}
 		var err error
-		change, err = journal.InstallAndRegister(path, handler, publish, startup)
+		change, err = journal.InstallAndRegister(path, handler, publish, additional...)
 		return err
 	})
 	return change, err
@@ -180,6 +186,7 @@ func (c command) uninstall(args []string) int {
 		return c.fail(err)
 	}
 	agent, path := file.agent, file.path
+	reportUnrecognizedRoomHooks(c, agent.Name, path)
 	change, err := c.journal().Uninstall(path, agent.Name)
 	if err != nil {
 		return c.fail(err)
@@ -193,4 +200,10 @@ func (c command) uninstall(args []string) int {
 		fmt.Fprintf(c.stdout, "removed the OpenPlexer hook of %s from %s\n", agent.Name, path)
 	}
 	return exitOK
+}
+
+func reportUnrecognizedRoomHooks(c command, agent, path string) {
+	if text, err := readHookSettings(path); err == nil && hook.UnrecognizedRoomHooks(agent, text) {
+		fmt.Fprintf(c.stderr, "openplexer: %s has an unrecognized OpenPlexer hook entry in %s\n", agent, path)
+	}
 }

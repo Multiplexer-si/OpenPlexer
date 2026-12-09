@@ -1,7 +1,9 @@
 package room
 
 import (
+	"encoding/json/jsontext"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -49,6 +51,34 @@ func (p EventPost) DenialDecidedAt(receivedAt time.Time) (string, error) {
 	return decidedAt, nil
 }
 
+// Claim requests have closed field sets. Stored Room events still allow extensions.
+func parseClaimRequest[T any](text []byte, fields []string, read func(*reader, any) T) (T, error) {
+	return parse(text, func(r *reader, doc any) T {
+		var zero T
+		if !jsontext.Value(text).IsValid(jsontext.AllowInvalidUTF8(true)) {
+			r.fail("", "contains a duplicate member")
+			return zero
+		}
+		if obj, ok := doc.(object); ok {
+			for key := range obj {
+				if !slices.Contains(fields, key) {
+					r.fail("", "contains an unexpected member")
+					return zero
+				}
+			}
+			if agent, ok := obj["agent"].(object); ok {
+				for key := range agent {
+					if key != "id" && key != "vendor" && key != "parent" {
+						r.fail("", "contains an unexpected member")
+						return zero
+					}
+				}
+			}
+		}
+		return read(r, doc)
+	})
+}
+
 // ClaimPost holds the client's claim fields. The hub assigns a TTL when
 // TTLSeconds is zero, which means the client omitted it.
 type ClaimPost struct {
@@ -62,19 +92,26 @@ type ClaimPost struct {
 }
 
 func ParseClaimPost(text []byte) (ClaimPost, error) {
-	return parse(text, func(r *reader, doc any) ClaimPost {
-		var post ClaimPost
-		if o, ok := r.object("", doc); ok {
-			post.Agent, _ = field(r, "", o, "agent", required, r.agent)
-			post.Item, _ = field(r, "", o, "item", required, r.text)
-			post.Paths, _ = field(r, "", o, "paths", required, list(r, r.text))
-			post.Intent, _ = field(r, "", o, "intent", required, r.text)
-			post.Mode, _ = field(r, "", o, "mode", optional, r.text)
-			post.Implicit, _ = field(r, "", o, "implicit", optional, r.flag)
-			post.TTLSeconds, _ = field(r, "", o, "ttl_seconds", optional, r.integerFrom(1))
-		}
-		return post
-	})
+	return parse(text, readClaimPost)
+}
+
+// ParseKeyedClaimPost checks the closed request used to compare receipts.
+func ParseKeyedClaimPost(text []byte) (ClaimPost, error) {
+	return parseClaimRequest(text, []string{"agent", "item", "paths", "intent", "mode", "implicit", "ttl_seconds"}, readClaimPost)
+}
+
+func readClaimPost(r *reader, doc any) ClaimPost {
+	var post ClaimPost
+	if o, ok := r.object("", doc); ok {
+		post.Agent, _ = field(r, "", o, "agent", required, r.agent)
+		post.Item, _ = field(r, "", o, "item", required, r.text)
+		post.Paths, _ = field(r, "", o, "paths", required, list(r, r.text))
+		post.Intent, _ = field(r, "", o, "intent", required, r.text)
+		post.Mode, _ = field(r, "", o, "mode", optional, r.text)
+		post.Implicit, _ = field(r, "", o, "implicit", optional, r.flag)
+		post.TTLSeconds, _ = field(r, "", o, "ttl_seconds", optional, r.integerFrom(1))
+	}
+	return post
 }
 
 type ClaimRenewal struct {

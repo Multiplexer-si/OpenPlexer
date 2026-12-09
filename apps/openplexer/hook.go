@@ -23,6 +23,12 @@ var hookBudget = 4 * time.Second
 var abort = func() { os.Exit(2) }
 
 func (c command) runHook(args []string) int {
+	if len(args) >= 2 && (args[1] == hook.PostTool || args[1] == hook.SessionEnd) {
+		agent, ok := adapter.Lookup(args[0])
+		if ok && (len(args) == 2 || len(args) == 3 && args[2] == "--project-home") {
+			return c.claimHook(agent, args[1])
+		}
+	}
 	if len(args) >= 2 && (args[1] == hook.PreTool || args[1] == hook.SessionStart) {
 		agent, ok := adapter.Lookup(args[0])
 		portable := len(args) == 3 && args[2] == "--project-home"

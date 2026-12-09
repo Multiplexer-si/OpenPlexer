@@ -212,6 +212,11 @@ func readJoin(path string) (*PendingJoin, error) {
 
 // ReadJoinFile reads private enrollment metadata without following a symlink.
 func ReadJoinFile(path string) ([]byte, error) {
+	return ReadPrivateState(path, 16<<10)
+}
+
+// ReadPrivateState reads an owner-only file up to the given byte limit.
+func ReadPrivateState(path string, limit int64) ([]byte, error) {
 	file, err := openRegistry(path)
 	if err != nil {
 		return nil, err
@@ -219,12 +224,11 @@ func ReadJoinFile(path string) ([]byte, error) {
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || !ownedWithMode(info, 0o077) {
-		return nil, errors.New("join state must be a private regular file")
+		return nil, errors.New("state must be a private regular file")
 	}
-	const limit = 16 << 10
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err == nil && len(data) > limit {
-		err = errors.New("join state is too large")
+	if err == nil && int64(len(data)) > limit {
+		err = errors.New("state is too large")
 	}
 	return data, err
 }

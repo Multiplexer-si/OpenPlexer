@@ -32,7 +32,7 @@ test.each([
       curl() {
         while [ "$#" -gt 0 ]; do
           case "$1" in
-            -o) printf '%s' '{"ok":true,"schema":5}' > "$2"; shift ;;
+            -o) printf '%s' '{"ok":true,"schema":7}' > "$2"; shift ;;
             -w) printf '%s' "$http"; shift ;;
           esac
           shift

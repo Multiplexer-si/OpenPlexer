@@ -674,3 +674,35 @@ test.each(expiryCases.cases.filter(({ name }) => [
     }
   });
 });
+
+test("keyed implicit claim retries sweep expiry and keep the original receipt for 24 hours", async () => {
+  const { member, lead } = await setup();
+  await runInDurableObject(stub(), async (hub) => {
+    const start = Date.parse("2026-01-15T12:00:00.250Z");
+    const time = vi.spyOn(Date, "now").mockReturnValue(start);
+    const key = "implicit-write";
+    const body = { ...claim, implicit: true };
+    const create = (value: object, requestKey = key) =>
+      hub.fetch(request(claims, "POST", member, JSON.stringify(value), requestKey));
+    try {
+      for (const invalid of ["", "one,two", "é".repeat(65)]) {
+        await reject(await create(body, invalid), 400, "invalid idempotency key");
+      }
+      const first = await check(await create(body));
+      const issued = claimReply(first).granted;
+      expect(issued.expires_at).toBe("2026-01-15T12:10:00.25Z");
+      time.mockReturnValue(start + 600_000);
+      expect(await check(await create({ ...body, ttl_seconds: 600, mode: "shared" }))).toEqual(first);
+      await reject(await create({ ...body, mode: "exclusive" }), 409, "idempotency key already used for a different claim");
+      expect(await check(await hub.fetch(request(events + "?last_seq=1", "GET", member)))).toMatchObject([
+        { seq: 2, payload: { type: "release", agent: issued.agent, body: { claim_id: issued.id, outcome: "expired" } } },
+      ]);
+      expect((await claimAudit(await hub.fetch(request("/api/v1/audit/export", "GET", lead)), issued.id))
+        .map((entry) => entry.action)).toEqual(["claim.expired", "claim.created"]);
+      time.mockReturnValue(start + 86_400_000);
+      expect(claimReply(await check(await create(body))).granted.id).not.toBe(issued.id);
+    } finally {
+      time.mockRestore();
+    }
+  });
+});

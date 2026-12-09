@@ -2,6 +2,7 @@ package codex
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/multiplexer-si/openplexer/internal/adapter/hook"
 )
@@ -92,14 +93,8 @@ func chunkLength(lines []string, at int, first bool) int {
 	return start - at + n
 }
 
-func updateEnd(lines []string, at int, add func(string) bool) int {
+func updateEnd(lines []string, at int) int {
 	i := at
-	if i < len(lines) && strings.HasPrefix(lines[i], moveTo) {
-		if !add(lines[i][len(moveTo):]) {
-			return -1
-		}
-		i++
-	}
 	chunks := 0
 	for i < len(lines) {
 		if trim(lines[i]) == "" {
@@ -126,13 +121,13 @@ func updateEnd(lines []string, at int, add func(string) bool) int {
 // to, in patch order, with no repeat. It returns false if Codex would not
 // accept the text as a patch, or if a path is empty.
 func ParsePatch(text string) ([]string, bool) {
-	writes, ok := patchTargets(text)
+	patch, ok := parsePatch(text)
 	if !ok {
 		return nil, false
 	}
 	var paths []string
 	seen := map[string]bool{}
-	for _, write := range writes {
+	for _, write := range patch.targets {
 		if !seen[write.Path] {
 			seen[write.Path] = true
 			paths = append(paths, write.Path)
@@ -141,56 +136,87 @@ func ParsePatch(text string) ([]string, bool) {
 	return paths, true
 }
 
-func patchTargets(text string) ([]hook.WriteTarget, bool) {
+type parsedPatch struct {
+	targets             []hook.WriteTarget
+	summary             []string
+	explicitEnvironment bool
+	ambiguousPath       bool
+}
+
+func (p *parsedPatch) add(raw string, kind hook.WriteKind) bool {
+	path := trim(raw)
+	if path == "" {
+		return false
+	}
+	// The pre-tool parser trims the path. A post-tool claim must use the
+	// same spelling Codex used, including any whitespace after the marker.
+	if raw != path || strings.ContainsAny(raw, "\r\n") {
+		p.ambiguousPath = true
+	}
+	p.targets = append(p.targets, hook.WriteTarget{Path: path, Kind: kind})
+	return true
+}
+
+func parsePatch(text string) (parsedPatch, bool) {
 	lines, ok := body(linesOf(trim(text)))
 	if !ok {
-		return nil, false
+		return parsedPatch{}, false
 	}
-	var targets []hook.WriteTarget
-	add := func(raw string, kind hook.WriteKind) bool {
-		path := trim(raw)
-		if path != "" {
-			targets = append(targets, hook.WriteTarget{Path: path, Kind: kind})
-		}
-		return path != ""
-	}
+	var patch parsedPatch
 	i := 0
 	if len(lines) > 0 && strings.HasPrefix(trim(lines[0]), environment) {
-		i = 1
+		patch.explicitEnvironment = true
+		i++
 	}
 	if i >= len(lines) {
-		return nil, false
+		return parsedPatch{}, false
 	}
 	for i < len(lines) {
 		header := trim(lines[i])
+		if header != strings.TrimSpace(lines[i]) {
+			patch.ambiguousPath = true
+		}
 		switch {
 		case strings.HasPrefix(header, addFile):
-			if !add(header[len(addFile):], hook.WriteThrough) {
-				return nil, false
+			path := header[len(addFile):]
+			if !patch.add(path, hook.WriteThrough) {
+				return parsedPatch{}, false
 			}
+			patch.summary = append(patch.summary, "A "+path)
 			for i++; i < len(lines) && strings.HasPrefix(lines[i], "+"); i++ {
 			}
 		case strings.HasPrefix(header, deleteFile):
-			if !add(header[len(deleteFile):], hook.WriteEntry) {
-				return nil, false
+			path := header[len(deleteFile):]
+			if !patch.add(path, hook.WriteEntry) {
+				return parsedPatch{}, false
 			}
+			patch.summary = append(patch.summary, "D "+path)
 			i++
 		case strings.HasPrefix(header, updateFile):
+			path := header[len(updateFile):]
 			kind := hook.WriteThrough
-			if i+1 < len(lines) && strings.HasPrefix(lines[i+1], moveTo) {
+			i++
+			if i < len(lines) && strings.HasPrefix(lines[i], moveTo) {
 				kind = hook.WriteEntry
 			}
-			if !add(header[len(updateFile):], kind) {
-				return nil, false
+			if !patch.add(path, kind) {
+				return parsedPatch{}, false
 			}
-			next := updateEnd(lines, i+1, func(path string) bool { return add(path, hook.WriteEntry) })
-			if next < 0 {
-				return nil, false
+			if kind == hook.WriteEntry {
+				path = strings.TrimRightFunc(lines[i][len(moveTo):], unicode.IsSpace)
+				if !patch.add(path, hook.WriteEntry) {
+					return parsedPatch{}, false
+				}
+				i++
 			}
-			i = next
+			patch.summary = append(patch.summary, "M "+path)
+			i = updateEnd(lines, i)
+			if i < 0 {
+				return parsedPatch{}, false
+			}
 		default:
-			return nil, false
+			return parsedPatch{}, false
 		}
 	}
-	return targets, true
+	return patch, true
 }

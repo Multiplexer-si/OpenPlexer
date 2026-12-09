@@ -96,6 +96,10 @@ When a covered action needs stale or rejected hub policy, the hook tries to sync
 
 Run `openplexer policy status` to see the last hub confirmation, the age limit, and the daemon heartbeat. Run `openplexer policy sync` for the affected home to recover. For a different home, run `openplexer --home <dir> policy sync`. A local-only home keeps using a verified file bundle after its advisory age passes. It makes no hub refresh requests. [Configure the age limit](local-policy.md#offline-and-stale)
 
+## Implicit claim inputs
+
+Codex 0.169.0 exposes the patch as `tool_input.command` and successful execution as a string in `tool_response`. The claim hook requires a zero exit code and a success summary that matches each patch operation and path. A confirmed move claims both paths after the summary verifies the destination. A delete has its own summary entry, even when the file is already gone from disk. The hook skips a patch with an explicit environment ID because it cannot map the executor to the local checkout. `SessionEnd` carries the same thread ID in `session_id`. Synthetic inputs cover successful moves, deletions, and session end. [Pinned patch handler](https://github.com/openai/codex/blob/rust-v0.169.0/codex-rs/core/src/tools/handlers/apply_patch.rs) · [Pinned session-end input](https://github.com/openai/codex/blob/rust-v0.169.0/codex-rs/hooks/src/events/session_end.rs)
+
 ## Remove
 
 1. Run `openplexer uninstall codex`, with the same `--scope`, `--project`, or `--file` as the install.
