@@ -20,6 +20,51 @@ type claimTransport func(*http.Request) (*http.Response, error)
 
 func (send claimTransport) RoundTrip(r *http.Request) (*http.Response, error) { return send(r) }
 
+func TestImplicitClaimBindingNormalizesOrigin(t *testing.T) {
+	home, user := t.TempDir(), t.TempDir()
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	configure := func(origin string) {
+		t.Helper()
+		if err := writeJSON(home, configFile, map[string]any{
+			"hub_url": origin, "project_id": "demo", "member_id": "ana",
+			"token": strings.Repeat("A", 43), "room_context": true, "room_context_epoch": "epoch",
+		}); err != nil {
+			t.Fatal("could not seed hub home")
+		}
+	}
+	configure("https://Hub.Example/")
+	binding, err := ReadClaimBinding(home)
+	if err != nil {
+		t.Fatal("could not read the claim binding")
+	}
+	viewContext, err := ReadRoomContext(home)
+	if err != nil || binding.Home != home || binding.RoomContext != viewContext {
+		t.Fatal("claim binding disagrees with the home's Room context")
+	}
+	ctx := t.Context()
+	if err := QueueImplicitClaims(ctx, user, "codex", "session", binding,
+		ClaimSource{Root: user, Scope: "."}, []string{"file.go"}, now); err != nil {
+		t.Fatal("could not queue the write")
+	}
+
+	configure("https://hub.example:443")
+	old := hubHTTP
+	t.Cleanup(func() { hubHTTP = old })
+	var sent int
+	hubHTTP = &http.Client{Transport: claimTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/rooms/demo/claims" {
+			sent++
+		}
+		return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
+	})}
+	if err := flushClaims(ctx, home, user, func() time.Time { return now }); err != nil {
+		t.Fatal("could not drain the claim outbox")
+	}
+	if sent != 1 {
+		t.Fatalf("sent %d claim creates after an equivalent origin change, want 1", sent)
+	}
+}
+
 func TestClaimSessionEndSurvivesRegistryContention(t *testing.T) {
 	home, user := t.TempDir(), t.TempDir()
 	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
