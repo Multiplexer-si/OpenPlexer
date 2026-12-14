@@ -15,6 +15,7 @@ Run `verify.sh <ref> extract inventory`. Both must exit 0. The extractor writes 
 
 ## Gotchas
 
+- `tsx` opens a socket under `$TMPDIR`. macOS limits the socket path to 104 bytes. The default macOS `$TMPDIR` leaves about four bytes to spare. If `extract.log` or `inventory.log` shows `listen EINVAL`, rerun with a short path such as `TMPDIR=/tmp`.
 - Extraction needs `7d80045a` checked out with dependencies installed and packages built. It rejects tracked changes in source it runs and a built protocol bundle schema that differs from source.
 - Inventory reads `7d80045a` regardless of HEAD. Without `-reference` the tool exits 2. The `go run` wrapper reports `exit status 2` and exits 1.
 - `tools/extract/output.ts` lists OpenPlexer-authored files skipped by extraction, including audit checkpoint files. `tools/auditvectors` generates the checkpoint fixture. `make check` tests for drift.

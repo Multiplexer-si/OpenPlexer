@@ -24,13 +24,23 @@ From the repository root, choose a SHA or a ref such as `origin/main`.
 .claude/skills/verify/verify.sh HEAD all worker
 ```
 
-The runner fetches `origin` and checks out the ref in a detached worktree under `$TMPDIR`. If fetch fails it warns and uses local refs. Check `head.txt` before trusting the result. The harness comes from the checkout that holds the script.
+The runner fetches `origin` and checks out the ref in a detached worktree under `$TMPDIR`. Git reads your configuration for both calls. The fetch updates your repository's remote-tracking refs. Git registers the worktree in your repository's `.git` until cleanup. If fetch fails, the runner warns and uses local refs. Check `head.txt` before trusting the result. The harness comes from the checkout that holds the script.
 
 - `local` runs `doctor build binaries gate hooks audit hub team check`. It needs neither npm nor the reference.
 - `all` adds `spec-ajv extract inventory` to `local`.
 - Ask for `worker` by name. It runs alone on port 8787 and can take several minutes.
 
-Each run has a separate worktree, temporary directories and fake `HOME`. Go compiles into the run's temporary directory. It uses the caller's module cache and downloads missing modules into that cache. The Go hub journeys choose free loopback ports. Runs can go side by side except for `worker`. Give concurrent runs separate evidence directories.
+The runner and each shell helper start again with a known environment. They keep only these variables from your environment and set `LC_ALL=C`.
+
+- `PATH`, `HOME`, `TMPDIR`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `XDG_CONFIG_HOME`, and `SSH_AUTH_SOCK`
+- `GO_BIN`, `REFERENCE`, `AJV_MODULES`, and `EVIDENCE`
+- `GOPATH`, `GOMODCACHE`, `GOPROXY`, `GOPRIVATE`, `GONOPROXY`, `GONOSUMDB`, and `GOSUMDB`
+- `http_proxy`, `https_proxy`, `no_proxy`, `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`
+- `SSL_CERT_FILE`, `SSL_CERT_DIR`, and `NODE_EXTRA_CA_CERTS`
+
+They remove all other variables and exported functions. Each run has a separate worktree, temporary directories and fake `HOME`. Go compiles into the run's temporary directory. The runner uses `$GOMODCACHE` if set. Otherwise, it uses `pkg/mod` under the first `$GOPATH` entry if that entry is an absolute path. The fallback is `~/go/pkg/mod` under your original home. Go downloads missing modules into that cache. The run ignores settings saved with `go env -w`.
+
+The Go hub journeys choose free loopback ports. Runs can go side by side except for `worker`. Give concurrent runs separate evidence directories.
 
 - `GO_BIN` puts the directory containing Go first on `PATH`. It defaults to `$HOME/.cache/pre-commit/repo6zv8u7zh/golangenv-default/.go/bin`. If the directory is missing, the runner uses Go on `PATH`. It sets `GOTOOLCHAIN=local`.
 - `REFERENCE` points to a read-only checkout. The fallback `~/multiplexer` requires a checkout you supply. For extraction, check out `7d80045a`, install dependencies and build the packages there beforehand.
@@ -60,7 +70,7 @@ Journeys run in argument order. Put `build` before any binary helper. Every jour
 | `hub` | Serve, fetch policy, export and revoke | Build, Node, jq, curl, loopback |
 | `team` | Sync, daemon, Room, service status, invite, join and outage | Build, Node, jq, curl, loopback |
 | `check` | `make check` with service, canary and binary overrides removed | Go, loopback |
-| `worker` | Clean install, typecheck, unit tests, Worker tests and conformance | Go, Node, npm registry on first install, curl, OpenSSL, free port 8787 |
+| `worker` | Clean install, typecheck, unit tests, Worker tests and conformance | Go, Node, npm registry on every run because the worktree has its own npm cache, curl, OpenSSL, free port 8787 |
 | `spec-ajv` | Independent schema validation | Node, ajv 8 |
 | `extract` | `"$REFERENCE/node_modules/.bin/tsx" tools/extract/main.ts check --reference "$REFERENCE"` | Node, prepared reference |
 | `inventory` | `go run ./tools/checkinventory -reference "$REFERENCE"` | Go, reference history |
@@ -71,7 +81,7 @@ Run a PR's journeys at the PR head. When main moved after CI ran, also run them 
 
 - `head.txt` records the checked SHA.
 - `summary.txt` records `<name> exit=<n>` for each command and `FAIL` for unexpected results or blocked prerequisites. Check uses `make-check`. Worker records each stage separately.
-- `<name>.log` holds command output or an `ok` or `FAIL` line per helper step. After `FAIL`, helpers show up to 20 indented lines of output with paths shortened. They redact bearer values and runs of 32 or more characters from `[A-Za-z0-9_-]`, including tokens and join codes. Never share credentials, join links or the contents of `config.json` or `state.json`. Keep credentials in temporary files. Never trace commands with secrets.
+- `<name>.log` holds command output or an `ok` or `FAIL` line per helper step. After `FAIL`, helpers show up to 20 indented lines of output with paths shortened. They redact bearer values and runs of 32 or more characters from `[A-Za-z0-9+/_=-]`, including standard Base64, tokens and join codes. No step prints a fetched body or a file that can hold a secret. Never share credentials, join links or the contents of `config.json` or `state.json`. Keep credentials in temporary files. Never trace commands with secrets.
 - Read `make-check.log` and `worker-*.log` before sharing them because they hold raw output from the project's tests and a failing test can print a credential it minted for its temporary hub.
 - Quote the failing line and the exit code. A failure proves a defect only when the output shows the expected disagreement.
 - For changes under `spec/` or `tools/extract`, run `extract` and `spec-ajv` as well as `make check`. CI lacks the reference.
@@ -79,13 +89,13 @@ Run a PR's journeys at the PR head. When main moved after CI ran, also run them 
 
 ## Cleanup
 
-The exit trap removes only the run's worktree and temporary directory. Each helper stops its own background processes by PID, waits for them and removes its temporary directory. Cleanup never deletes `$EVIDENCE`.
+Cleanup runs on exit and on INT, TERM, HUP or QUIT. It ignores further signals. Each helper sends TERM to every background job and sends KILL to any still running after five seconds. The helpers remove their temporary directories. The runner removes its worktree and temporary directory. If a directory remains or Git still records the worktree, the run reports the problem and exits 2. If Git still lists the removed worktree, run `git worktree prune`. Cleanup never deletes `$EVIDENCE`.
 
 After a hard kill, use `git worktree list | grep openplexer-verify`. Confirm the path belongs to the interrupted run before using `git worktree remove --force <path>`.
 
 ## Helpers
 
-Run these from the skill directory. The six binary helpers also work on any checkout after `make build`. The checkout path and `$TMPDIR` must not contain whitespace, single quotes, double quotes or backslashes.
+Run these from the skill directory. The six binary helpers also work on any checkout after `make build`. The checkout path and `$TMPDIR` can contain only ASCII letters, digits and the characters `_ . / + @ % = -` (without the spaces).
 
 - `./verify.sh <ref> <journey>...` runs the journeys.
 - `./binaries.sh <repo-root>` checks first lines and exit codes.
@@ -94,8 +104,10 @@ Run these from the skill directory. The six binary helpers also work on any chec
 - `./audit.sh <repo-root>` checks chains and checkpoints.
 - `./hub.sh <repo-root>` exercises the Go hub.
 - `./team.sh <repo-root>` connects two homes to one temporary hub.
+- `env.sh` is internal. Both `verify.sh` and `common.sh` source it to set the environment.
 - `source ./common.sh <repo-root>` is internal to those helpers. They set `HERE` to the skill directory first. It owns isolation, cleanup and `step <exit> <pattern> <command>...`.
-- `node gate-files.cjs flip <file> <key>` damages a signed payload in a temporary copy.
+- `node gate-files.cjs flip <file> <key>` changes the JWS signature in a temporary copy.
+- `node gate-files.cjs deny <file> <regex>` prints `true` for a single JSON document that denies a `PreToolUse` call with a matching reason. Otherwise it prints `false`.
 - `node gate-files.cjs age <file> <hours> [key]` ages `confirmed_at` by default. Team selects `hub_confirmed_at`.
 - `node gate-files.cjs log <file>` checks links and prints action names.
 - `node spec-ajv.cjs <repo-root> <node_modules>` checks the contracts with ajv 8.

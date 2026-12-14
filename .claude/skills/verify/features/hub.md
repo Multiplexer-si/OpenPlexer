@@ -12,7 +12,7 @@ Use `openplexer-hub` with `-data-dir <dir>` on each command. Run `init`, `add-pr
 
 ## Driving it with verify.sh
 
-Run `verify.sh <ref> build hub`. Expect `hub exit=0` and only `ok` steps in `hub.log`. Look for the pre-init error, repeated publish, signed download with version 1, member check-in, [audit export](audit.md), and HTTP 401 before authentication and after revocation. The silent server exits 143 on TERM.
+Run `verify.sh <ref> build hub`. Expect `hub exit=0` and only `ok` steps in `hub.log`. Look for the pre-init error, repeated publish and HTTP 401 before authentication and after revocation. The fetched key set contains only public fields. The downloaded version 1 policy verifies offline with those keys. A copy with a changed signature fails verification. The member line shows a check-in at the current policy version. The checkpoint covers every entry in the [audit export](audit.md). The silent server exits 143 on TERM.
 
 ## Gotchas
 

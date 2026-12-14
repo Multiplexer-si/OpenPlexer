@@ -17,5 +17,4 @@ Run `verify.sh <ref> spec-ajv check`. Expect `spec-ajv exit=0` and `make-check e
 ## Gotchas
 
 - Point `AJV_MODULES` at a directory containing ajv 8 to skip the reference dependency. The helper disables strict mode and format validation.
-- The helper compiles schemas and checks v1 examples and fixture file shape. It only looks under `v1/` for those inputs. `internal/spectest` checks layout and runs the embedded `validate` cases.
-- Keep disposable copies outside paths containing an earlier `spec/` component. The example matcher is unanchored.
+- The helper compiles every schema. Each must be an object with a `$id` and compile to a synchronous validator. The helper checks examples and fixture file structure under `spec/<contract>/v1/` relative to the repository root. `internal/spectest` checks layout and runs the embedded `validate` cases.

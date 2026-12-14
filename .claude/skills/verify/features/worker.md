@@ -17,5 +17,5 @@ Run `verify.sh <ref> worker`. Expect exit 0 for `worker-npm-ci`, `worker-typeche
 ## Gotchas
 
 - Neither group includes Worker. Run it alone with port 8787 free. The first failure stops the journey.
-- A clean install needs registry access on a cold cache. The runner isolates Wrangler configuration and disables metrics.
+- Every run needs registry access because the npm cache is inside the run's worktree. The runner isolates Wrangler configuration and disables metrics.
 - No journey deploys, regenerates tracked vectors, runs remote checks or opens a browser.

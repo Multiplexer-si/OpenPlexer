@@ -12,13 +12,13 @@ Use a published [hub policy](hub.md) and trusted keys. Run `openplexer --home <h
 
 ## Driving it with verify.sh
 
-Run `verify.sh <ref> build team`. Expect `team exit=0` and only `ok` steps in `team.log`. The backend can write `src/app.ts` but cannot write `README.md`. The heartbeat appears, the hub receives the post and the cursor gets `last_seq`. TERM stops the daemon cleanly and removes `daemon.pid`. The journey also checks [joining](join.md) and a hub outage.
+Run `verify.sh <ref> build team`. Expect `team exit=0` and only `ok` steps in `team.log`. The backend can write `src/app.ts` but cannot write `README.md`. The heartbeat appears and the hub receives the post. The cursor names the hub, room and member and records a `last_seq` of at least 1. TERM stops the daemon cleanly and removes `daemon.pid`. The daemon starts again from the saved cursor. The journey checks the cursor after each stop. The journey also checks [joining](join.md) and a hub outage.
 
 ## Gotchas
 
 - HTTP is permitted only on loopback. A home with a hub URL refuses another hub, project or member. An offline home can change members or connect for the first time.
 - The default maximum policy age is five minutes. `configure --max-policy-age` accepts one minute to one hour.
 - The daemon can append `policy.confirmed` every 15 seconds. Avoid exact audit sequences.
-- Failed sync leaves the last verified policy in force. The journey ages unsigned `hub_confirmed_at` past its one-minute limit. Status and check-session exit 3. A write fails closed with exit 5.
+- Failed sync leaves the last verified policy in force. The journey moves the unsigned `hub_confirmed_at` back three minutes. That exceeds the configured one-minute limit but stays within the five-minute default. Status and check-session exit 3. A write fails closed with exit 5.
 - Unlike local status, check-session can try to refresh stale hub policy. Stop the hub before testing stale behavior.
 - Service status queries a manager. The journey supplies stand-ins that report no installed service.

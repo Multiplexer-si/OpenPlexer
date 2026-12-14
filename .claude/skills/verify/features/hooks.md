@@ -16,10 +16,10 @@ Run `verify.sh <ref> build hooks`. Expect `hooks exit=0` and only `ok` steps in 
 
 ## Gotchas
 
-- Inspect stdout. An allow is silent. A deny returns JSON with `"permissionDecision":"deny"` and a reason. Both exit 0. A refusal exits 2.
+- Inspect stdout. An allow is silent. A denial prints exactly one JSON document on stdout with `"permissionDecision":"deny"` and a reason. Both exit 0. On exit 0, stderr is empty. A refusal exits 2.
 - Close stdin. The pre-tool watchdog exits 2 after four seconds.
 - The hook reads no repo flag or Git remote. A write must pass in every repo. With the example bundle even `src/orders/cart.ts` falls in the frontend area in `web`. Use an exec for the allowed case.
-- A working directory needs a discoverable checkout or a root recorded by `openplexer install claude-code --project <dir>` for Claude Code. Without either, exactly one directory on the path up to but excluding `$HOME` must hold `.claude`, `.codex` or `.mcp.json`.
+- A working directory needs a discoverable checkout or a root recorded by `openplexer install <agent> --project <dir>` for either agent. Without either, exactly one directory on the path up to but excluding `$HOME` must hold `.claude`, `.codex` or `.mcp.json`.
 - `--file` bypasses the default agent directories. The journey checks that neither agent directory appears and the fake `HOME` contains only `work`.
 - Portable installation and session end can write under `$HOME/.openplexer`. Keep `HOME` isolated.
 - `go run ./test/realagent run` needs signed-in agents and spends tokens. It is outside this skill. `make check` runs harness units only.
