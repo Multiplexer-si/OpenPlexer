@@ -14,7 +14,7 @@ REFERENCE=${REFERENCE:-$HOME/multiplexer}
 AJV_MODULES=${AJV_MODULES:-$REFERENCE/node_modules}
 case $REFERENCE in /*) ;; *) REFERENCE=$PWD/$REFERENCE;; esac
 case $AJV_MODULES in /*) ;; *) AJV_MODULES=$PWD/$AJV_MODULES;; esac
-T= WT= adding=no
+T= WT= adding=no added=no
 caller_home=$HOME caller_config=${XDG_CONFIG_HOME:-$HOME/.config}
 # The repository is the caller's, so git reads the caller's configuration for it, also after the HOME switch.
 repo_git() { HOME=$caller_home XDG_CONFIG_HOME=$caller_config git "$@"; }
@@ -22,16 +22,17 @@ registered() { repo_git -C "$HERE" worktree list --porcelain | grep -Fx "worktre
 cleanup() {
   trap '' INT TERM HUP QUIT
   [ -n "$T" ] || return 0
-  if [ "$adding" = yes ] && registered; then
-    repo_git -C "$HERE" worktree remove --force --force "$WT" 2>/dev/null
+  local stale=no
+  # Git may hold a registration that it cannot list, so a failed removal counts whenever the add got that far.
+  if [ "$adding" = yes ] && ! repo_git -C "$HERE" worktree remove --force --force "$WT" 2>/dev/null; then
+    if [ "$added" = yes ] || [ -e "$WT" ] || registered; then stale=yes; fi
   fi
-  rm -rf "$T" 2>/dev/null || { chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"; }
-  if [ -e "$T" ]; then
-    echo "could not remove $T" >&2
+  rm -rf "$T" 2>/dev/null || { chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T" 2>/dev/null; }
+  if [ "$stale" = yes ]; then
+    echo "git could not remove the worktree $WT and may still record it; run: git worktree prune" >&2
     exit 2
-  fi
-  if [ "$adding" = yes ] && registered; then
-    echo "git still records the removed worktree $WT; run: git worktree prune" >&2
+  elif [ -e "$T" ]; then
+    echo "could not remove $T" >&2
     exit 2
   fi
 }
@@ -77,6 +78,7 @@ fi
 repo_git -C "$HERE" fetch -q origin 2>/dev/null || report 'fetch failed, using local refs' >&2
 adding=yes
 repo_git -C "$HERE" worktree add -q --detach "$WT" "$REF" || exit 2
+added=yes
 gopath=${GOPATH:-}
 case ${gopath%%:*} in /*) gopath=${gopath%%:*};; *) gopath=$HOME/go;; esac
 export GOMODCACHE=${GOMODCACHE:-$gopath/pkg/mod} GOCACHE=$T/go-build
