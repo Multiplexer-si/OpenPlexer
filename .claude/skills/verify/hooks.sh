@@ -13,7 +13,7 @@ hook() {
   cat "$T/hook.err"
   return "$rc"
 }
-# denied <agent> <call> <regex>: the hook exits 0 and prints exactly one strict JSON document that denies for that reason.
+# denied <agent> <call> <regex>: the hook exits 0, writes nothing to stderr, and prints one JSON document that denies for that reason.
 denied() {
   hook "$1" pre-tool "$2" > "$T/hook.out" || return
   test ! -s "$T/hook.err" || return
