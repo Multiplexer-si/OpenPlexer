@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Usage: hooks.sh <repo-root>   Exercise both hooks after make build. Needs node.
+# Usage: hooks.sh <repo-root>   Exercise both hooks after make build. Needs node and jq.
 HERE=$(dirname "$0")
 source "$HERE/common.sh" "$1"
 export OPENPLEXER_HOME=$T/home CLAUDE_CONFIG_DIR=$T/cc CODEX_HOME=$T/cx
-mkdir -p "$T/p/.git" "$T/bare" || exit 1
-P=$(cd "$T/p" && pwd -P) || exit 1
+P=$HOME/work/p
+mkdir -p "$P/.git" "$HOME/work/bare" "$HOME/work/marked/.claude" || exit 1
 count() { ls -A "$1" | wc -l | tr -d ' '; }
 hook() {
   local agent=$1 event=$2 payload=$3
@@ -39,13 +39,17 @@ step 0 '"permissionDecision":"deny".*OpenPlexer policy denied a write to src/pag
 step 0 '^$' hook codex pre-tool "$ALLOW"
 step 0 '"permissionDecision":"deny".*src/pages/cart.tsx' hook codex pre-tool "$CXDENY"
 SELF=$(call Write "$P" '{"file_path":"'"$OPENPLEXER_HOME"'/policy.json","content":"x"}')
-NOROOT=$(call Bash "$T/bare" '{"command":"npm test"}')
+NOROOT=$(call Bash "$HOME/work/bare" '{"command":"npm test"}')
+MARKED=$(call Bash "$HOME/work/marked" '{"command":"npm test"}')
 step 0 '"permissionDecision":"deny".*OpenPlexer blocked a write to' hook claude-code pre-tool "$SELF"
-step 0 '"permissionDecision":"deny".*openplexer install claude-code --project' hook claude-code pre-tool "$NOROOT"
-step 2 '.' hook claude-code pre-tool 'not json'
+step 0 '"permissionDecision":"deny".*no project root above .*none holds \.git, \.claude, \.codex, or \.mcp\.json' hook claude-code pre-tool "$NOROOT"
+step 0 '^$' hook claude-code pre-tool "$MARKED"
+step 2 'the hook input is invalid JSON' hook claude-code pre-tool 'not json'
 START="{\"session_id\":\"ses-1\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\",\"cwd\":\"$P\"}"
 step 0 '^$' hook claude-code session-start "$START"
-step 0 'policy.allowed policy.denied' node "$FILES" log "$OPENPLEXER_HOME/audit.jsonl"
+agents() { jq -r '"\(.action):\(.meta.agent // "-")"' "$OPENPLEXER_HOME/audit.jsonl" | tr '\n' ' '; }
+step 0 '^policy\.unenforced:claude-code policy\.loaded:- policy\.allowed:claude-code policy\.denied:claude-code policy\.allowed:codex policy\.denied:codex policy\.allowed:claude-code $' agents
+step 0 '^policy\.unenforced policy\.loaded policy\.allowed policy\.denied policy\.allowed policy\.denied policy\.allowed$' node "$FILES" log "$OPENPLEXER_HOME/audit.jsonl"
 
 for agent in claude-code codex; do
   step 0 "^removed the OpenPlexer hook of $agent from " "$B" uninstall "$agent" --file "$T/$agent.json"
@@ -54,5 +58,6 @@ done
 step 0 "^0$" count "$OPENPLEXER_HOME/installs"
 step 0 '^$' test ! -e "$CLAUDE_CONFIG_DIR"
 step 0 '^$' test ! -e "$CODEX_HOME"
-step 0 '^0$' count "$HOME"
+home_contents() { ls -A "$HOME" | tr '\n' ' '; }
+step 0 '^work $' home_contents
 exit "$fail"

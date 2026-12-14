@@ -55,7 +55,7 @@ Journeys run in argument order. Put `build` before any binary helper. Every jour
 | `build` | `make build` | Go |
 | `binaries` | Usage, errors and versions | Build |
 | `gate` | Offline policy and linked audit records | Build, Node |
-| `hooks` | Install, simulate calls and uninstall | Build, Node |
+| `hooks` | Install, simulate calls and uninstall | Build, Node, jq |
 | `audit` | Verify shipped examples and damaged copies | Build, jq |
 | `hub` | Serve, fetch policy, export and revoke | Build, Node, jq, curl, loopback |
 | `team` | Sync, daemon, Room, service status, invite, join and outage | Build, Node, jq, curl, loopback |

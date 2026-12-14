@@ -36,6 +36,6 @@ node "$FILES" flip "$OPENPLEXER_HOME/policy.json" token || exit 1
 step 4 '^policy: rejected$' "$B" policy status
 step 4 '^no policy: ' "$B" policy check --repo api write src/orders/cart.ts
 
-step 0 '^policy.unenforced policy.loaded policy.allowed policy.denied policy.denied policy.allowed policy.rejected policy.allowed policy.confirmed policy.unenforced$' node "$FILES" log "$OPENPLEXER_HOME/audit.jsonl"
+step 0 '^policy\.unenforced policy\.loaded policy\.allowed policy\.denied policy\.denied policy\.allowed policy\.rejected policy\.allowed policy\.confirmed policy\.unenforced$' node "$FILES" log "$OPENPLEXER_HOME/audit.jsonl"
 
 exit $fail

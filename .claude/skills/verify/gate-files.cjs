@@ -10,8 +10,12 @@ const text = fs.readFileSync(file, "utf8");
 
 if (operation === "log") {
   const records = text.trimEnd().split("\n").map((line) => JSON.parse(line));
+  const isHash = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
   let previous = "0".repeat(64);
   records.forEach((record, index) => {
+    if (!isHash(record.hash) || !isHash(record.prev_hash)) {
+      throw new Error(`record ${index + 1} needs two lowercase 64-digit hex hashes`);
+    }
     if (record.prev_hash !== previous || record.id !== String(index + 1)) {
       throw new Error(`record ${record.id} does not link to the record before it`);
     }

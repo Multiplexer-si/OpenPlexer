@@ -23,4 +23,4 @@ Run `verify.sh <ref> build gate`. Expect `gate exit=0` and only `ok` steps in `g
 - A home without hub settings never calls a hub. The journey checks that `config.json` lacks `hub_url`, `project_id` and `token`.
 - A refused load leaves the current policy in force. A rejected store leaves no usable policy.
 - Aging unsigned `confirmed_at` by 25 hours exceeds the test's one-day limit. An allowed offline write still succeeds with a warning.
-- The log helper checks IDs and previous hashes. It does not recompute hashes.
+- The log helper checks IDs and links. It requires 64 lowercase hex digits in both `hash` and `prev_hash`. It does not recompute hashes.
