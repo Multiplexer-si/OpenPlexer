@@ -17,5 +17,6 @@ step 0 '^\{"ok":true,"entries":3,"checkpoint_entries":3,"completeness":"through_
 jq -r "$S.input.checkpoints[0]" "$F" > "$T/newline.jws" || exit 1
 step 1 'rule K1' verify "$T/export.json" "$T/newline.jws"
 jq '.entries[0].target="tampered"' "$T/export.json" > "$T/tampered.json" || exit 1
-step 1 '^record .* \(position [0-9]+\): rule A3: ' verify "$T/tampered.json" "$T/cp.jws"
+reject_tamper() { verify "$@" > /dev/null; }
+step 1 '^record .* \(position [0-9]+\): rule A3: ' reject_tamper "$T/tampered.json" "$T/cp.jws"
 exit "$fail"

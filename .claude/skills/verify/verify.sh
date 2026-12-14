@@ -1,37 +1,173 @@
 #!/usr/bin/env bash
-# Usage: verify.sh <ref> <journey>...   journeys: doctor build binaries gate check spec-ajv extract inventory all
-# Evidence goes to $EVIDENCE (default ~/openplexer-verify-evidence/<ref>-<time>) and survives cleanup.
+# Usage: verify.sh <ref> <journey>...   See SKILL.md for groups and prerequisites.
 set -uo pipefail
-REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+umask 077
 REF=${1:?ref}; shift
+[ "$#" -gt 0 ] || { echo 'expected at least one journey' >&2; exit 2; }
+HERE=$(dirname "$0")
+HERE=$(cd "$HERE" && pwd -P) || exit 2
+GO_BIN=${GO_BIN:-}
+export PATH=${GO_BIN:+$GO_BIN:}$PATH GOTOOLCHAIN=local GOFLAGS=-mod=mod
 REFERENCE=${REFERENCE:-$HOME/multiplexer}
-GO_BIN=${GO_BIN:-$HOME/.cache/pre-commit/repo6zv8u7zh/golangenv-default/.go/bin}
-export PATH="$GO_BIN:$PATH" GOTOOLCHAIN=local
-STAMP=$(date +%Y%m%d-%H%M%S)
-EVIDENCE=${EVIDENCE:-$HOME/openplexer-verify-evidence/$(echo "$REF" | tr / -)-$STAMP}
-WT=$(mktemp -d "${TMPDIR:-/tmp}/openplexer-verify.XXXXXX")
-mkdir -p "$EVIDENCE"
-git -C "$REPO" fetch -q origin
-git -C "$REPO" worktree add -q --detach "$WT" "$REF" || exit 2
-trap 'git -C "$REPO" worktree remove --force "$WT"; echo "evidence: $EVIDENCE"' EXIT
-cd "$WT"
-git rev-parse HEAD > "$EVIDENCE/head.txt"
+if [ -n "${AJV_MODULES:-}" ]; then
+  independent=yes
+else
+  independent=no
+  AJV_MODULES=$REFERENCE/node_modules
+fi
+case $REFERENCE in /*) ;; *) REFERENCE=$PWD/$REFERENCE;; esac
+case $AJV_MODULES in /*) ;; *) AJV_MODULES=$PWD/$AJV_MODULES;; esac
+T=$(mktemp -d "${TMPDIR:-/tmp}/openplexer-verify.XXXXXX") || exit 2
+WT=$T/tree
+added=no
+cleanup() {
+  if [ "$added" = yes ]; then
+    git -C "$HERE" worktree remove --force "$WT" || exit 2
+  fi
+  rm -rf "$T"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+EVIDENCE=${EVIDENCE:-$HOME/openplexer-verify-evidence/${REF//\//-}-${T##*.}}
+mkdir -p "$EVIDENCE" "$T/home" || exit 2
+EVIDENCE=$(cd "$EVIDENCE" && pwd -P) || exit 2
+echo "evidence: $EVIDENCE"
+summary=$EVIDENCE/summary.txt
+: > "$summary" || exit 2
+export HOME=$T/home XDG_CONFIG_HOME=$T/home/.config GOCACHE=$T/.gocache
+unset OPENPLEXER_HOME CLAUDE_CONFIG_DIR CODEX_HOME
+unset OPENPLEXER_BIN_DIR OPENPLEXER_REAL_SERVICE_TEST OPENPLEXER_CODEX_CANARY
 fail=0
-run() { local name=$1; shift; "$@" >"$EVIDENCE/$name.log" 2>&1; local rc=$?; echo "$name exit=$rc" | tee -a "$EVIDENCE/summary.txt"; return $rc; }
-expect() { local want=$1 name=$2; shift 2; run "$name" "$@"; local rc=$?; [ "$rc" = "$want" ] || { echo "  FAIL $name: want exit $want" | tee -a "$EVIDENCE/summary.txt"; fail=1; }; }
-for j in "$@"; do
-  [ "$j" = all ] && set -- doctor build binaries gate check spec-ajv extract inventory
-done
-for j in "$@"; do case $j in
-  doctor) { go version; node --version; git -C "$REFERENCE" rev-parse --short HEAD 2>&1; grep -o '"7d80045a"' tools/extract/reference.ts; } > "$EVIDENCE/doctor.log" 2>&1; echo "doctor written" >> "$EVIDENCE/summary.txt";;
-  build) expect 0 build make build;;
-  binaries) for b in openplexer-hub openplexer-verify; do expect 1 "bin-$b" "bin/$b"; grep -q "^$b: not implemented yet$" "$EVIDENCE/bin-$b.log" || { echo "  FAIL bin-$b message" | tee -a "$EVIDENCE/summary.txt"; fail=1; }; done
-    expect 2 bin-openplexer bin/openplexer; grep -q "^usage:$" "$EVIDENCE/bin-openplexer.log" || { echo "  FAIL bin-openplexer usage" | tee -a "$EVIDENCE/summary.txt"; fail=1; };;
-  gate) expect 0 gate "$REPO/.claude/skills/verify/gate.sh" "$WT";;
-  check) expect 0 make-check make check;;
-  spec-ajv) expect 0 spec-ajv node "$REPO/.claude/skills/verify/spec-ajv.cjs" "$WT" "$REFERENCE/node_modules";;
-  extract) expect 0 extract "$REFERENCE/node_modules/.bin/tsx" tools/extract/main.ts check --reference "$REFERENCE";;
-  inventory) expect 0 inventory go run ./tools/checkinventory -reference "$REFERENCE";;
-  *) echo "unknown journey $j"; fail=1;;
-esac; done
-exit $fail
+report() { echo "$*" | tee -a "$summary"; }
+failure() { report "FAIL $1: $2"; fail=1; }
+run() {
+  local name=$1 rc
+  shift
+  "$@" > "$EVIDENCE/$name.log" 2>&1
+  rc=$?
+  report "$name exit=$rc"
+  if [ "$rc" != 0 ]; then
+    failure "$name" "${reason:-expected exit 0}"
+    return 1
+  fi
+}
+
+if ! command -v git >/dev/null; then
+  echo 'git missing' > "$EVIDENCE/doctor.log"
+  report 'doctor exit=1'
+  failure doctor 'git missing'
+  exit 1
+fi
+git -C "$HERE" fetch -q origin 2>/dev/null || echo 'fetch failed, using local refs' >&2
+git -C "$HERE" worktree add -q --detach "$WT" "$REF" || exit 2
+added=yes
+cd "$WT" || exit 2
+git rev-parse HEAD > "$EVIDENCE/head.txt" || exit 2
+
+pin=7d80045a
+reference_problem() {
+  local head
+  if [ ! -e "$REFERENCE/.git" ] && ! { [ "$1" = inventory ] && [ -f "$REFERENCE/HEAD" ] && [ -d "$REFERENCE/objects" ]; }; then
+    echo 'no checkout at $REFERENCE'
+  elif [ "$1" = inventory ]; then
+    git -C "$REFERENCE" cat-file -e "$pin^{commit}" 2>/dev/null || echo "missing commit $pin"
+  elif ! head=$(git -C "$REFERENCE" rev-parse HEAD 2>/dev/null) || [[ $head != "$pin"* ]]; then
+    echo "wrong commit (need $pin)"
+  elif [ ! -x "$REFERENCE/node_modules/.bin/tsx" ]; then
+    echo 'node_modules/.bin/tsx missing'
+  elif [ ! -f "$REFERENCE/packages/protocol/dist/index.js" ]; then
+    echo 'packages/protocol/dist/index.js missing'
+  elif ! git -C "$REFERENCE" diff --quiet HEAD -- packages/protocol/src apps/hub/src apps/daemon/src; then
+    echo 'uncommitted changes in reference source'
+  fi
+}
+problem() {
+  if [ "$1" != spec-ajv ] || [ "$independent" = no ]; then
+    local why
+    why=$(reference_problem "$1")
+    if [ -n "$why" ]; then echo "$why"; return; fi
+  fi
+  if [ "$1" = spec-ajv ] && [ ! -f "$AJV_MODULES/ajv/dist/2020.js" ]; then
+    echo 'ajv 8 missing in AJV_MODULES'
+  fi
+}
+
+# Probe the fixed Worker port without sending an HTTP request.
+port_status() {
+  node -e '
+    const s = require("net").connect(8787, "127.0.0.1")
+    s.on("connect", () => { s.destroy(); console.log("busy") })
+    s.on("error", e => console.log(e.code === "ECONNREFUSED" ? "free" : "unknown"))
+    s.setTimeout(2000, () => { s.destroy(); console.log("unknown") })'
+}
+doctor() {
+  local tool missing= j why issues= port
+  for tool in go node git curl jq; do
+    if ! command -v "$tool" >/dev/null; then
+      missing="$missing $tool"
+    elif [ "$tool" = go ]; then
+      go version
+    else
+      "$tool" --version
+    fi
+  done
+  for j in extract inventory spec-ajv; do
+    why=$(problem "$j")
+    if [ -n "$why" ]; then issues="$issues $j will fail ($why)."; fi
+  done
+  echo "reference:${issues:- usable}"
+  if grep -q 'REFERENCE_COMMIT = "7d80045a"' tools/extract/reference.ts; then
+    echo 'extractor pin matches 7d80045a'
+  else
+    echo 'extractor pin differs from 7d80045a'
+  fi
+  port=$(port_status 2>/dev/null)
+  echo "worker 127.0.0.1:8787 ${port:-unknown}"
+  if [ -n "$missing" ]; then
+    reason="missing:$missing"
+    echo "$reason"
+    return 1
+  fi
+  return 0
+}
+worker() {
+  local port
+  port=$(port_status)
+  if [ "$port" != free ]; then
+    failure worker "127.0.0.1:8787 ${port:-unknown} (must be free)"
+    return
+  fi
+  cd "$WT/apps/hub-cloudflare" || { failure worker 'missing apps/hub-cloudflare'; return; }
+  export WRANGLER_SEND_METRICS=false XDG_CONFIG_HOME=$PWD/.wrangler-home npm_config_cache=$PWD/.npm-cache
+  export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
+  run worker-npm-ci npm ci &&
+    run worker-typecheck npm run typecheck &&
+    run worker-unit npm run test:unit &&
+    run worker-test npm test &&
+    run worker-conformance scripts/conformance.sh
+  cd "$WT" || exit 2
+}
+drive() {
+  local j=$1 why reason=
+  case $j in
+    local) for j in doctor build binaries gate hooks audit hub team check; do drive "$j"; done;;
+    all) drive local; drive spec-ajv; drive extract; drive inventory;;
+    doctor) run doctor doctor;;
+    build) run build make build;;
+    binaries|gate|hooks|audit|hub|team) run "$j" "$HERE/$j.sh" "$WT";;
+    check) run make-check env -u OPENPLEXER_BIN_DIR -u OPENPLEXER_REAL_SERVICE_TEST -u OPENPLEXER_CODEX_CANARY make check;;
+    worker) worker;;
+    spec-ajv|extract|inventory)
+      why=$(problem "$j")
+      if [ -n "$why" ]; then failure "$j" "$why"; return; fi
+      case $j in
+        spec-ajv) run spec-ajv node "$HERE/spec-ajv.cjs" "$WT" "$AJV_MODULES";;
+        extract) run extract "$REFERENCE/node_modules/.bin/tsx" tools/extract/main.ts check --reference "$REFERENCE";;
+        inventory) run inventory go run ./tools/checkinventory -reference "$REFERENCE";;
+      esac;;
+    *) report "unknown journey $j"; fail=1;;
+  esac
+}
+for journey in "$@"; do drive "$journey"; done
+exit "$fail"

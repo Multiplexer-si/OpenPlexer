@@ -6,20 +6,26 @@ export OPENPLEXER_HOME=$T/home CLAUDE_CONFIG_DIR=$T/cc CODEX_HOME=$T/cx
 mkdir -p "$T/p/.git" "$T/bare" || exit 1
 P=$(cd "$T/p" && pwd -P) || exit 1
 count() { ls -A "$1" | wc -l | tr -d ' '; }
-hook() { local agent=$1 event=$2 payload=$3; printf %s "$payload" | "$B" hook "$agent" "$event"; }
+hook() {
+  local agent=$1 event=$2 payload=$3
+  printf %s "$payload" | "$B" hook "$agent" "$event" 2>"$T/hook.err"
+  local rc=$?
+  if [ "$rc" != 0 ]; then cat "$T/hook.err"; fi
+  return "$rc"
+}
 call() { printf '{"session_id":"ses-1","hook_event_name":"PreToolUse","tool_name":"%s","cwd":"%s","tool_input":%s}' "$1" "$2" "$3"; }
 
 ALLOW=$(call Bash "$P" '{"command":"npm test"}')
 DENY=$(call Write "$P" '{"file_path":"src/pages/cart.tsx","content":"x"}')
 CXDENY=$(call apply_patch "$P" '{"command":"*** Begin Patch\n*** Add File: src/pages/cart.tsx\n+x\n*** End Patch"}')
 
-step 0 'OpenPlexer has no policy loaded' hook claude-code pre-tool "$ALLOW"
+step 0 '"permissionDecision":"deny".*OpenPlexer has no policy loaded' hook claude-code pre-tool "$ALLOW"
 "$B" configure --keys "$EX/jwks/hub-keys.json" --member mem-ana && "$B" policy load "$EX/signed-bundle/message.json" >/dev/null || { echo "FAIL policy setup"; exit 1; }
 
 for agent in claude-code codex; do
   f=$T/$agent.json; printf '{}' > "$f"
   step 0 "^installed the OpenPlexer hook of $agent in " "$B" install "$agent" --file "$f"
-  step 0 "/bin/openplexer hook $agent pre-tool" cat "$f"
+  step 0 "^$" grep -Fq "$B hook $agent pre-tool" "$f"
   cp "$f" "$f.once"
   step 0 'is already in .*, so nothing changed$' "$B" install "$agent" --file "$f"
   step 0 '^$' cmp "$f" "$f.once"
