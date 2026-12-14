@@ -8,7 +8,7 @@
 
 ## How to get to it (user POV)
 
-Work in `apps/hub-cloudflare`. Use Node 24, npm 11, Go, OpenSSL and curl. Run `npm ci`, `npm run typecheck`, `npm run test:unit`, `npm test` and `scripts/conformance.sh` in order. The last script starts and stops its own local Worker.
+Work in `apps/hub-cloudflare`. The package requires Node >=22.12.0. CI uses Node 24. You also need npm, Go, OpenSSL and curl. Run `npm ci`, `npm run typecheck`, `npm run test:unit`, `npm test` and `scripts/conformance.sh` in order. The last script starts and stops its own local Worker.
 
 ## Driving it with verify.sh
 
