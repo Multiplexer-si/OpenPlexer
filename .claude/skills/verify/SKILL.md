@@ -1,78 +1,100 @@
 ---
 name: verify
-description: Drive and prove OpenPlexer at a given git ref. Builds the three CLI binaries, drives the local policy gate, runs make check, validates spec/ with a non-Go JSON Schema validator, and checks spec/ and docs/inventory.md against the private TypeScript reference. Use to verify a PR or branch before calling it done or posting a verdict.
+description: Verify OpenPlexer at a git ref. Drive the CLI policy gate, agent hooks, hub sync, daemon, Room posts, service status, invites and join. Exercise the Go hub, Worker hub, offline audit verifier, repository checks, contracts and reference tools. Use for PR and branch verification.
 ---
 
 # Verify OpenPlexer
 
-OpenPlexer is pre-alpha. Its user-facing surface today is:
+- `openplexer` handles offline policy, hub connections, the daemon, Room posts, joining, agent hooks and service management.
+- `openplexer-hub` serves the self-hosted Go hub and administers both hubs.
+- `openplexer-verify` checks exported audit chains and checkpoints offline.
+- `apps/hub-cloudflare` contains the Worker hub and its lead dashboard at `/admin/`.
+- `spec/` holds the contracts. `tools/extract` and `tools/checkinventory` compare them and the inventory with the private TypeScript reference.
 
-- The `openplexer` CLI, which configures the local policy gate, loads a signed bundle, reports the state of the policy, and checks one action. With no command it prints its usage and exits 2. The `gate` journey drives it.
-- Two CLI binaries that are not implemented yet (`openplexer-hub`, `openplexer-verify`). Each prints `<name>: not implemented yet` to stderr and exits 1. Update the `binaries` journey when that changes.
-- The language-independent contracts in `spec/`, which implementers in other languages consume.
-- Two tools that compare the repo with the existing TypeScript implementation (the reference): the extractor (`tools/extract`) and the inventory checker (`tools/checkinventory`).
-
-There is no server to keep running. Each run happens in a fresh, detached git worktree, so runs never touch the user's checkout and two runs can go side by side.
+No journey runs a real service manager, starts a real agent, deploys to Cloudflare or opens the dashboard in a browser. Worker tests cover the dashboard. The service status check uses temporary stand-ins.
 
 ## Launch
 
-`verify.sh` in this directory does everything. Pass a ref (a SHA, `origin/main`, or `origin/<branch>`) and one or more journeys.
+From the repository root, choose a SHA or a ref such as `origin/main`.
 
 ```sh
-.claude/skills/verify/verify.sh origin/main all
-.claude/skills/verify/verify.sh <sha> build binaries check
+.claude/skills/verify/verify.sh origin/main doctor
+.claude/skills/verify/verify.sh HEAD build binaries gate hooks audit
+.claude/skills/verify/verify.sh HEAD local
+.claude/skills/verify/verify.sh HEAD all worker
 ```
 
-Journeys are `doctor`, `build`, `binaries`, `gate`, `check`, `spec-ajv`, `extract`, `inventory`, and `all`. The script fetches `origin`, adds a detached worktree at the ref under `$TMPDIR`, runs the journeys, and exits 0 only if every journey got its expected exit code. Ready means the worktree exists and `head.txt` names the SHA you asked for.
+The runner fetches `origin` and checks out the ref in a detached worktree under `$TMPDIR`. If fetch fails it warns and uses local refs. Check `head.txt` before trusting the result. The harness comes from the checkout that holds the script.
 
-Inputs you can override with environment variables:
+- `local` runs `doctor build binaries gate hooks audit hub team check`. It needs neither npm nor the reference.
+- `all` adds `spec-ajv extract inventory` to `local`.
+- Ask for `worker` by name. It runs alone on port 8787 and can take several minutes.
 
-- `GO_BIN`. Go is not on PATH on this machine. The default is pre-commit's cached go1.27.2 at `~/.cache/pre-commit/repo6zv8u7zh/golangenv-default/.go/bin`. `GOTOOLCHAIN=local` stops Go from downloading a toolchain.
-- `REFERENCE`. The reference checkout, default `~/multiplexer`, at commit `7d80045a` with `node_modules` installed. `spec-ajv`, `extract`, and `inventory` need it. Never write in it.
-- `EVIDENCE`. Where proof goes. The default is `~/openplexer-verify-evidence/<ref>-<time>/`.
+Each run has a separate worktree, temporary directories and fake `HOME`. The Go hub journeys choose free loopback ports. Runs can go side by side except for `worker`. Give concurrent runs separate evidence directories.
+
+- `GO_BIN` puts the directory containing Go first on `PATH`. Otherwise the runner uses Go on `PATH`. It sets `GOTOOLCHAIN=local`.
+- `REFERENCE` points to a read-only checkout. The fallback `~/multiplexer` requires a checkout you supply. For extraction, check out `7d80045a`, install dependencies and build the packages there beforehand.
+- `AJV_MODULES` points to a `node_modules` directory containing ajv 8. Set it explicitly to run `spec-ajv` without the reference. It defaults to `$REFERENCE/node_modules`.
+- `EVIDENCE` selects the output directory. The default is `~/openplexer-verify-evidence/<ref>-<suffix>/`. Use a fresh directory outside the temporary worktree.
 
 ## Doctor
 
-Run `verify.sh <ref> doctor` first, and again whenever a run looks wrong. `doctor.log` must show a Go version, a Node version, the reference at `7d80045a`, and `"7d80045a"` in `tools/extract/reference.ts`. If the reference is at another commit, `extract` and `inventory` fail for the wrong reason. Stop and report it.
+Run `verify.sh <ref> doctor` first and whenever a result looks wrong. Missing Go, Node, Git, curl or jq gives `FAIL doctor` in `summary.txt` and a nonzero exit. Git is required even to create the worktree.
+
+Read `doctor.log` for versions, reference problems by journey, the extractor pin and the state of `127.0.0.1:8787`. Reference and port issues are advisory here. An unknown port state means the probe could not confirm availability. Worker requires a free port.
+
+Doctor checks for `node_modules/.bin/tsx` and `packages/protocol/dist/index.js`. The extractor compares the built policy bundle schema to its source. Inventory only needs the Git objects at the pin.
 
 ## Drive
 
-Each journey runs the real command that a contributor or CI runs. See `features/` for what each one proves and its gotchas.
+Journeys run in argument order. Put `build` before any binary helper. Every journey must exit 0. Helpers check individual expected errors. See the [feature map](features/README.md) for commands and pass criteria.
 
-| Journey | Command in the worktree | Expected exit |
+| Journey | What runs | Needs |
 |---|---|---|
-| `build` | `make build` | 0 |
-| `binaries` | `bin/openplexer-hub` and `bin/openplexer-verify`, and the stderr of each is `<name>: not implemented yet` | 1 each |
-| `binaries` | `bin/openplexer`, and its stderr starts with `usage:` | 2 |
-| `gate` | `gate.sh <worktree>` runs `bin/openplexer` against a home directory that it makes: no policy, a loaded example bundle, allowed and denied actions, a bundle with a bad signature, a stale policy, and an edited store. Needs `build` first. | 0 |
-| `check` | `make check` (gofmt, `go vet`, `go test`, which includes the doc-link test and the spec tests) | 0 |
-| `spec-ajv` | `node spec-ajv.cjs <worktree> $REFERENCE/node_modules` validates every example and fixture with ajv 2020 | 0 |
-| `extract` | `$REFERENCE/node_modules/.bin/tsx tools/extract/main.ts check --reference $REFERENCE` | 0 |
-| `inventory` | `go run ./tools/checkinventory -reference $REFERENCE` | 0 |
+| `doctor` | Machine and reference checks | No build |
+| `build` | `make build` | Go |
+| `binaries` | Usage, errors and versions | Build |
+| `gate` | Offline policy and linked audit records | Build, Node |
+| `hooks` | Install, simulate calls and uninstall | Build, Node |
+| `audit` | Verify shipped examples and damaged copies | Build, jq |
+| `hub` | Serve, fetch policy, export and revoke | Build, Node, jq, curl, loopback |
+| `team` | Sync, daemon, Room, service status, invite, join and outage | Build, Node, jq, curl, loopback |
+| `check` | `make check` with service, canary and binary overrides removed | Go, loopback |
+| `worker` | Clean install, typecheck, unit tests, Worker tests and conformance | Go, Node, npm registry on first install, curl, OpenSSL, free port 8787 |
+| `spec-ajv` | Independent schema validation | Node, ajv 8 |
+| `extract` | `"$REFERENCE/node_modules/.bin/tsx" tools/extract/main.ts check --reference "$REFERENCE"` | Node, prepared reference |
+| `inventory` | `go run ./tools/checkinventory -reference "$REFERENCE"` | Go, reference history |
 
-A journey for a PR runs at the PR head. Also run it on the head merged with `origin/main` when main moved after CI ran. Do that in your own worktree with `git merge --no-ff --no-edit origin/main`, then call the commands from the table by hand.
+Run a PR's journeys at the PR head. When main moved after CI ran, also run them on the head merged with `origin/main`. In your own worktree run `git merge --no-ff --no-edit origin/main`, then run the same journeys at `HEAD`.
 
 ## Evidence
 
-Each run writes to `$EVIDENCE`:
-
-- `head.txt` is the SHA that was checked.
-- `summary.txt` has one `<journey> exit=<n>` line per command, and a `FAIL` line for each unexpected result.
-- `<journey>.log` is the full output of each command.
-
-Proof standards:
-
-- Quote the failing line from the log, not only the exit code. A failure proves the defect only when its output is the disagreement you expected.
-- A green `make check` is not enough for a change under `spec/` or `tools/extract`. CI has no reference checkout, so also run `extract` and `spec-ajv`.
-- To prove that a check can fail, change one file in a copy of the worktree, rerun the command, quote the failure, and revert. A check that never failed proves nothing.
+- `head.txt` records the checked SHA.
+- `summary.txt` records `<name> exit=<n>` for each command and `FAIL` for unexpected results or blocked prerequisites. Check uses `make-check`. Worker records each stage separately.
+- `<name>.log` holds command output or one `ok` or `FAIL` line per helper step. Evidence must never contain a token, a join code or link, or the contents of `config.json` or `state.json`. Keep credentials in temporary files. Never trace commands with secrets.
+- Quote the failing line and the exit code. A failure proves a defect only when the output shows the expected disagreement.
+- For changes under `spec/` or `tools/extract`, run `extract` and `spec-ajv` as well as `make check`. CI lacks the reference.
+- Prove a check can fail. Change one file in a disposable copy, rerun the check, quote the failure and revert the edit.
 
 ## Cleanup
 
-The script's exit trap removes the worktree it created, and only that worktree. It never deletes `$EVIDENCE`. If a run was killed, list leftover worktrees with `git worktree list | grep openplexer-verify` and remove only those with `git worktree remove --force <path>`.
+The exit trap removes only the run's worktree and temporary directory. Each helper stops its own background processes by PID, waits for them and removes its temporary directory. Cleanup never deletes `$EVIDENCE`.
+
+After a hard kill, use `git worktree list | grep openplexer-verify`. Confirm the path belongs to the interrupted run before using `git worktree remove --force <path>`.
 
 ## Helpers
 
-- `verify.sh <ref> <journey>...` is the runner.
-- `spec-ajv.cjs <repo-root> <node_modules>` validates `spec/` with ajv. The runner calls it, and you can run it alone on any checkout.
-- `gate.sh <repo-root>` drives the local policy gate of a built checkout. The runner calls it, and you can run it alone after `make build`. It prints one `ok` or `FAIL` line for each step.
-- `gate-files.cjs` holds the file operations of `gate.sh`: it changes one character of a signed payload, moves the confirmation time of the stored policy into the past, and reads the audit log.
+Run these from the skill directory. The six binary helpers also work on any checkout after `make build`.
+
+- `./verify.sh <ref> <journey>...` runs the journeys.
+- `./binaries.sh <repo-root>` checks first lines and exit codes.
+- `./gate.sh <repo-root>` exercises local policy.
+- `./hooks.sh <repo-root>` tests both agents with synthetic input.
+- `./audit.sh <repo-root>` checks chains and checkpoints.
+- `./hub.sh <repo-root>` exercises the Go hub.
+- `./team.sh <repo-root>` connects two homes to one temporary hub.
+- `source ./common.sh <repo-root>` is internal to those helpers. They set `HERE` to the skill directory first. It owns isolation, cleanup and `step <exit> <pattern> <command>...`.
+- `node gate-files.cjs flip <file> <key>` damages a signed payload in a temporary copy.
+- `node gate-files.cjs age <file> <hours> [key]` ages `confirmed_at` by default. Team selects `hub_confirmed_at`.
+- `node gate-files.cjs log <file>` checks links and prints action names.
+- `node spec-ajv.cjs <repo-root> <node_modules>` checks the contracts with ajv 8.
