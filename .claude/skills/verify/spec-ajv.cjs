@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 // Validates spec/ with a non-Go validator, the way an implementer in another language would.
 // Usage: node spec-ajv.cjs <repo-root> <node_modules containing ajv 8>
 const fs = require("fs"), path = require("path");

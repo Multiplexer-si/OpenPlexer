@@ -1,10 +1,11 @@
-// Usage: node gate-files.cjs <operation> <file> [argument]
+#!/usr/bin/env node
+// Usage: node gate-files.cjs <operation> <file> [argument] [key]
 // The file operations of gate.sh, which plays the part of a damaged file, of time that passes, and of a log reader.
 //   flip <file> <key>    changes one character of the signed payload of the compact JWS at <key>
-//   age <file> <hours>   moves confirmed_at of the stored policy <hours> into the past
+//   age <file> <hours> [key]   moves the timestamp (default confirmed_at) of the stored policy <hours> into the past
 //   log <file>           checks that each audit record links to the record before it, and prints the actions
 const fs = require("fs");
-const [operation, file, argument] = process.argv.slice(2);
+const [operation, file, argument, key = "confirmed_at"] = process.argv.slice(2);
 const text = fs.readFileSync(file, "utf8");
 
 if (operation === "log") {
@@ -24,7 +25,7 @@ if (operation === "log") {
     segments[1] = (segments[1][0] === "e" ? "f" : "e") + segments[1].slice(1);
     doc[argument] = segments.join(".");
   } else if (operation === "age") {
-    doc.confirmed_at = new Date(Date.now() - Number(argument) * 3600 * 1000).toISOString();
+    doc[key] = new Date(Date.now() - Number(argument) * 3600 * 1000).toISOString();
   } else {
     throw new Error(`unknown operation ${operation}`);
   }
