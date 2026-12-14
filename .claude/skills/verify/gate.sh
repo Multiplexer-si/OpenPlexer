@@ -21,7 +21,7 @@ step 0 '^allow: ' "$B" policy check exec 'npm test -- --watch'
 
 cp "$EX/signed-bundle/message.json" "$T/tampered.json"
 node "$FILES" flip "$T/tampered.json" signature || exit 1
-step 1 'the bundle is rejected' "$B" policy load "$T/tampered.json"
+step 1 'the bundle is rejected, and the policy in force stays: the signature does not verify under the key' "$B" policy load "$T/tampered.json"
 step 1 'not available' "$B" policy load "$T/no-such-bundle.json"
 step 0 '^policy: verified$' "$B" policy status
 

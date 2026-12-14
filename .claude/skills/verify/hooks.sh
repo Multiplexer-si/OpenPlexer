@@ -10,8 +10,13 @@ hook() {
   local agent=$1 event=$2 payload=$3
   printf %s "$payload" | "$B" hook "$agent" "$event" 2>"$T/hook.err"
   local rc=$?
-  if [ "$rc" != 0 ]; then cat "$T/hook.err"; fi
+  cat "$T/hook.err"
   return "$rc"
+}
+# denied <agent> <call> <regex>: the hook exits 0 and prints exactly one strict JSON document that denies for that reason.
+denied() {
+  hook "$1" pre-tool "$2" > "$T/hook.out" || return
+  node "$FILES" deny "$T/hook.out" "$3"
 }
 call() { printf '{"session_id":"ses-1","hook_event_name":"PreToolUse","tool_name":"%s","cwd":"%s","tool_input":%s}' "$1" "$2" "$3"; }
 
@@ -19,7 +24,7 @@ ALLOW=$(call Bash "$P" '{"command":"npm test"}')
 DENY=$(call Write "$P" '{"file_path":"src/pages/cart.tsx","content":"x"}')
 CXDENY=$(call apply_patch "$P" '{"command":"*** Begin Patch\n*** Add File: src/pages/cart.tsx\n+x\n*** End Patch"}')
 
-step 0 '"permissionDecision":"deny".*OpenPlexer has no policy loaded' hook claude-code pre-tool "$ALLOW"
+step 0 '^true$' denied claude-code "$ALLOW" 'OpenPlexer has no policy loaded'
 "$B" configure --keys "$EX/jwks/hub-keys.json" --member mem-ana && "$B" policy load "$EX/signed-bundle/message.json" >/dev/null || { echo "FAIL policy setup"; exit 1; }
 
 for agent in claude-code codex; do
@@ -35,14 +40,14 @@ step 0 '"matcher": ?"Bash\|apply_patch"' cat "$T/codex.json"
 step 0 "^2$" count "$OPENPLEXER_HOME/installs"
 
 step 0 '^$' hook claude-code pre-tool "$ALLOW"
-step 0 '"permissionDecision":"deny".*OpenPlexer policy denied a write to src/pages/cart.tsx' hook claude-code pre-tool "$DENY"
+step 0 '^true$' denied claude-code "$DENY" '^OpenPlexer policy denied a write to src/pages/cart[.]tsx '
 step 0 '^$' hook codex pre-tool "$ALLOW"
-step 0 '"permissionDecision":"deny".*src/pages/cart.tsx' hook codex pre-tool "$CXDENY"
+step 0 '^true$' denied codex "$CXDENY" '^OpenPlexer policy denied a write to src/pages/cart[.]tsx '
 SELF=$(call Write "$P" '{"file_path":"'"$OPENPLEXER_HOME"'/policy.json","content":"x"}')
 NOROOT=$(call Bash "$HOME/work/bare" '{"command":"npm test"}')
 MARKED=$(call Bash "$HOME/work/marked" '{"command":"npm test"}')
-step 0 '"permissionDecision":"deny".*OpenPlexer blocked a write to' hook claude-code pre-tool "$SELF"
-step 0 '"permissionDecision":"deny".*no project root above .*none holds \.git, \.claude, \.codex, or \.mcp\.json' hook claude-code pre-tool "$NOROOT"
+step 0 '^true$' denied claude-code "$SELF" '^OpenPlexer blocked a write to '
+step 0 '^true$' denied claude-code "$NOROOT" 'no project root above .*none holds [.]git, [.]claude, [.]codex, or [.]mcp[.]json'
 step 0 '^$' hook claude-code pre-tool "$MARKED"
 step 2 'the hook input is invalid JSON' hook claude-code pre-tool 'not json'
 START="{\"session_id\":\"ses-1\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\",\"cwd\":\"$P\"}"
@@ -53,7 +58,7 @@ step 0 '^policy\.unenforced policy\.loaded policy\.allowed policy\.denied policy
 
 for agent in claude-code codex; do
   step 0 "^removed the OpenPlexer hook of $agent from " "$B" uninstall "$agent" --file "$T/$agent.json"
-  step 0 '^\{\}$' cat "$T/$agent.json"
+  step 0 '^true$' jq -se '. == [{}]' "$T/$agent.json"
 done
 step 0 "^0$" count "$OPENPLEXER_HOME/installs"
 step 0 '^$' test ! -e "$CLAUDE_CONFIG_DIR"
