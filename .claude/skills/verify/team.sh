@@ -7,7 +7,7 @@ OP=$B
 mkdir "$T/r1" "$T/r2" "$T/managers" || exit 1
 
 # hub with a policy that gives mem-ana the role backend over api:src/**
-{ "$HUBBIN" init -data-dir "$D" && "$HUBBIN" add-project -data-dir "$D" -id prj-shop -repo api && "$HUBBIN" add-member -data-dir "$D" -id mem-ana > "$T/ana.token"; } 2> "$T/bootstrap.err" || { echo "FAIL hub bootstrap"; exit 1; }
+{ "$HUBBIN" init -data-dir "$D" && "$HUBBIN" add-project -data-dir "$D" -id prj-shop -repo api && "$HUBBIN" add-member -data-dir "$D" -id mem-ana > "$T/ana.token"; } > "$T/bootstrap.out" 2> "$T/bootstrap.err" || { echo "FAIL hub bootstrap"; exit 1; }
 jq -n '{areas:[{name:"backend",patterns:["api:src/**"]}],members:{"mem-ana":"backend"},project_id:"prj-shop",repos:["api"],roles:{backend:{exec:["npm test"],push:["api"],read:[],write:["backend"]}},version:1}' > "$T/bundle.json"
 step 0 '^$' "$HUBBIN" publish-policy -data-dir "$D" -project prj-shop -file "$T/bundle.json"
 start_hub
@@ -32,7 +32,7 @@ step 1 'cannot lock the Room cursor' "$OP" --home "$H" daemon --quiet
 step 0 '^$' "$OP" --home "$H" room post < "$ROOT/spec/room/v1/examples/room-event/status.json"
 waitfor grep -q 'Adding the discount field to the cart total' "$D/state.json"
 step 0 '^[1-9]' grep -c 'Adding the discount field to the cart total' "$D/state.json"
-cursor() { jq -se --arg origin "$O" 'length == 1 and (.[0] | (.last_seq | type) == "number" and .last_seq >= 1 and .hub_origin == $origin and .room == "prj-shop" and .member == "mem-ana")' "$H/room-cursor.json"; }
+cursor() { jq -se --arg origin "$O" 'length == 1 and (.[0] | (.last_seq | type) == "number" and .last_seq >= 1 and .hub_origin == $origin and .room == "prj-shop" and .member == "mem-ana")' "$H/room-cursor.json" 2>/dev/null; }
 waitfor cursor
 step 0 '^true$' cursor
 step 0 '^$' stop_process "$dpid"
