@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Usage: verify.sh <ref> <journey>...   See SKILL.md for groups and prerequisites.
+source "$(dirname "$0")/env.sh" "$@"
 set -uo pipefail
 umask 077
 REF=${1:?ref}; shift
@@ -13,20 +14,37 @@ REFERENCE=${REFERENCE:-$HOME/multiplexer}
 AJV_MODULES=${AJV_MODULES:-$REFERENCE/node_modules}
 case $REFERENCE in /*) ;; *) REFERENCE=$PWD/$REFERENCE;; esac
 case $AJV_MODULES in /*) ;; *) AJV_MODULES=$PWD/$AJV_MODULES;; esac
-T=$(mktemp -d "${TMPDIR:-/tmp}/openplexer-verify.XXXXXX") || exit 2
-T=$(cd "$T" && pwd -P) || exit 2
-export TMPDIR=$T
-WT=$T/tree
-adding=no
+T= WT= adding=no
+caller_home=$HOME caller_config=${XDG_CONFIG_HOME:-$HOME/.config}
+# The repository is the caller's, so git reads the caller's configuration for it, also after the HOME switch.
+repo_git() { HOME=$caller_home XDG_CONFIG_HOME=$caller_config git "$@"; }
+registered() { repo_git -C "$HERE" worktree list --porcelain | grep -Fx "worktree $WT" >/dev/null; }
 cleanup() {
-  if [ "$adding" = yes ] && git -C "$HERE" worktree list --porcelain | grep -Fx "worktree $WT" >/dev/null; then
-    git -C "$HERE" worktree remove --force "$WT" || exit 2
+  trap '' INT TERM HUP QUIT
+  [ -n "$T" ] || return 0
+  if [ "$adding" = yes ] && registered; then
+    repo_git -C "$HERE" worktree remove --force --force "$WT" 2>/dev/null
   fi
-  rm -rf "$T"
+  rm -rf "$T" 2>/dev/null || { chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"; }
+  if [ -e "$T" ]; then
+    echo "could not remove $T" >&2
+    exit 2
+  fi
+  if [ "$adding" = yes ] && registered; then
+    echo "git still records the removed worktree $WT; run: git worktree prune" >&2
+    exit 2
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
+trap 'exit 131' QUIT
+T=$(mktemp -d "${TMPDIR:-/tmp}/openplexer-verify.XXXXXX") || exit 2
+real=$(cd "$T" && pwd -P) || exit 2
+T=$real
+export TMPDIR=$T
+WT=$T/tree
 EVIDENCE=${EVIDENCE:-$HOME/openplexer-verify-evidence/${REF//\//-}-$(date +%Y%m%d-%H%M%S)}
 mkdir -p "$EVIDENCE" "$T/home" || exit 2
 EVIDENCE=$(cd "$EVIDENCE" && pwd -P) || exit 2
@@ -56,17 +74,15 @@ if ! command -v git >/dev/null; then
   failure doctor 'git missing'
   exit 1
 fi
-git -C "$HERE" fetch -q origin 2>/dev/null || report 'fetch failed, using local refs' >&2
+repo_git -C "$HERE" fetch -q origin 2>/dev/null || report 'fetch failed, using local refs' >&2
 adding=yes
-git -C "$HERE" worktree add -q --detach "$WT" "$REF" || exit 2
-if command -v go >/dev/null; then
-  GOMODCACHE=$(go env GOMODCACHE) || exit 2
-  GOCACHE=$T/go-build
-  export GOMODCACHE GOCACHE
-fi
+repo_git -C "$HERE" worktree add -q --detach "$WT" "$REF" || exit 2
+gopath=${GOPATH:-}
+case ${gopath%%:*} in /*) gopath=${gopath%%:*};; *) gopath=$HOME/go;; esac
+export GOMODCACHE=${GOMODCACHE:-$gopath/pkg/mod} GOCACHE=$T/go-build
 export HOME=$T/home XDG_CONFIG_HOME=$T/home/.config
 cd "$WT" || exit 2
-git rev-parse HEAD > "$EVIDENCE/head.txt" || exit 2
+repo_git rev-parse HEAD > "$EVIDENCE/head.txt" || exit 2
 
 pin=7d80045a
 problem() {
@@ -78,8 +94,8 @@ problem() {
   elif [ ! -e "$REFERENCE/.git" ] && ! { [ "$1" = inventory ] && [ -f "$REFERENCE/HEAD" ] && [ -d "$REFERENCE/objects" ]; }; then
     echo 'no checkout at $REFERENCE'
   elif [ "$1" = inventory ]; then
-    git -C "$REFERENCE" cat-file -e "$pin^{commit}" 2>/dev/null || echo "missing commit $pin"
-  elif ! head=$(git -C "$REFERENCE" rev-parse HEAD 2>/dev/null) || [[ $head != "$pin"* ]]; then
+    repo_git -C "$REFERENCE" cat-file -e "$pin^{commit}" 2>/dev/null || echo "missing commit $pin"
+  elif ! head=$(repo_git -C "$REFERENCE" rev-parse HEAD 2>/dev/null) || [[ $head != "$pin"* ]]; then
     echo "wrong commit (need $pin)"
   elif [ ! -x "$REFERENCE/node_modules/.bin/tsx" ]; then
     echo 'node_modules/.bin/tsx missing'
