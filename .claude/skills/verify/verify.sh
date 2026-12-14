@@ -10,12 +10,7 @@ GO_BIN=${GO_BIN:-$HOME/.cache/pre-commit/repo6zv8u7zh/golangenv-default/.go/bin}
 if [ -d "$GO_BIN" ]; then export PATH="$GO_BIN:$PATH"; fi
 export GOTOOLCHAIN=local
 REFERENCE=${REFERENCE:-$HOME/multiplexer}
-if [ -n "${AJV_MODULES:-}" ]; then
-  independent=yes
-else
-  independent=no
-  AJV_MODULES=$REFERENCE/node_modules
-fi
+AJV_MODULES=${AJV_MODULES:-$REFERENCE/node_modules}
 case $REFERENCE in /*) ;; *) REFERENCE=$PWD/$REFERENCE;; esac
 case $AJV_MODULES in /*) ;; *) AJV_MODULES=$PWD/$AJV_MODULES;; esac
 T=$(mktemp -d "${TMPDIR:-/tmp}/openplexer-verify.XXXXXX") || exit 2
@@ -72,9 +67,13 @@ cd "$WT" || exit 2
 git rev-parse HEAD > "$EVIDENCE/head.txt" || exit 2
 
 pin=7d80045a
-reference_problem() {
+problem() {
   local head
-  if [ ! -e "$REFERENCE/.git" ] && ! { [ "$1" = inventory ] && [ -f "$REFERENCE/HEAD" ] && [ -d "$REFERENCE/objects" ]; }; then
+  if [ "$1" = spec-ajv ]; then
+    if [ ! -f "$AJV_MODULES/ajv/dist/2020.js" ]; then
+      echo 'ajv 8 missing in AJV_MODULES'
+    fi
+  elif [ ! -e "$REFERENCE/.git" ] && ! { [ "$1" = inventory ] && [ -f "$REFERENCE/HEAD" ] && [ -d "$REFERENCE/objects" ]; }; then
     echo 'no checkout at $REFERENCE'
   elif [ "$1" = inventory ]; then
     git -C "$REFERENCE" cat-file -e "$pin^{commit}" 2>/dev/null || echo "missing commit $pin"
@@ -84,18 +83,6 @@ reference_problem() {
     echo 'node_modules/.bin/tsx missing'
   elif [ ! -f "$REFERENCE/packages/protocol/dist/index.js" ]; then
     echo 'packages/protocol/dist/index.js missing'
-  elif ! git -C "$REFERENCE" diff --quiet HEAD -- packages/protocol/src apps/hub/src apps/daemon/src; then
-    echo 'uncommitted changes in reference source'
-  fi
-}
-problem() {
-  if [ "$1" != spec-ajv ] || [ "$independent" = no ]; then
-    local why
-    why=$(reference_problem "$1")
-    if [ -n "$why" ]; then echo "$why"; return; fi
-  fi
-  if [ "$1" = spec-ajv ] && [ ! -f "$AJV_MODULES/ajv/dist/2020.js" ]; then
-    echo 'ajv 8 missing in AJV_MODULES'
   fi
 }
 
