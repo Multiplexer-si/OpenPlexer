@@ -71,7 +71,8 @@ Run a PR's journeys at the PR head. When main moved after CI ran, also run them 
 
 - `head.txt` records the checked SHA.
 - `summary.txt` records `<name> exit=<n>` for each command and `FAIL` for unexpected results or blocked prerequisites. Check uses `make-check`. Worker records each stage separately.
-- `<name>.log` holds command output or an `ok` or `FAIL` line per helper step. After `FAIL`, helpers show up to 20 indented lines of output with paths shortened, join codes removed and bearer values redacted. Evidence must never contain a token, a join code or link, or the contents of `config.json` or `state.json`. Keep credentials in temporary files. Never trace commands with secrets.
+- `<name>.log` holds command output or an `ok` or `FAIL` line per helper step. After `FAIL`, helpers show up to 20 indented lines of output with paths shortened. They redact bearer values and runs of 32 or more characters from `[A-Za-z0-9_-]`, including tokens and join codes. Never share credentials, join links or the contents of `config.json` or `state.json`. Keep credentials in temporary files. Never trace commands with secrets.
+- Read `make-check.log` and `worker-*.log` before sharing them because they hold raw output from the project's tests and a failing test can print a credential it minted for its temporary hub.
 - Quote the failing line and the exit code. A failure proves a defect only when the output shows the expected disagreement.
 - For changes under `spec/` or `tools/extract`, run `extract` and `spec-ajv` as well as `make check`. CI lacks the reference.
 - Prove a check can fail. Change one file in a disposable copy, rerun the check, quote the failure and revert the edit.
@@ -84,7 +85,7 @@ After a hard kill, use `git worktree list | grep openplexer-verify`. Confirm the
 
 ## Helpers
 
-Run these from the skill directory. The six binary helpers also work on any checkout after `make build`.
+Run these from the skill directory. The six binary helpers also work on any checkout after `make build`. The checkout path and `$TMPDIR` must not contain whitespace, single quotes, double quotes or backslashes.
 
 - `./verify.sh <ref> <journey>...` runs the journeys.
 - `./binaries.sh <repo-root>` checks first lines and exit codes.

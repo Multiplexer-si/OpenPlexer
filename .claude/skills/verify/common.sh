@@ -18,6 +18,11 @@ trap cleanup EXIT
 T=$(cd "$T" && pwd -P) || exit 1
 trap 'exit 130' INT
 trap 'exit 143' TERM
+case $ROOT$T in
+  *[[:space:]]*|*"'"*|*'"'*|*'\'*)
+    echo 'FAIL the checkout and $TMPDIR must not contain whitespace, single quotes, double quotes or backslashes' >&2
+    exit 1;;
+esac
 unset OPENPLEXER_HOME CLAUDE_CONFIG_DIR CODEX_HOME
 export HOME=$T/user XDG_CONFIG_HOME=$T/user/.config
 mkdir "$HOME" || exit 1
@@ -47,12 +52,13 @@ step() {
     printf 'ok   exit=%s  %.180s\n' "$rc" "$label"
   else
     printf 'FAIL exit=%s want=%s pattern=/%s/  %.180s\n' "$rc" "$want" "$pattern" "$label"
-    sed -E 's|/join/[A-Za-z0-9_-]{43}|/join/REDACTED|g; s/Bearer[[:blank:]]+[^[:space:]]+/Bearer REDACTED/g; 20q' "$T/result" |
+    head -n 20 "$T/result" |
       while IFS= read -r line || [ -n "$line" ]; do
         line=${line//"$T"/\$T}
         line=${line//"$ROOT"\//}
         printf '    %s\n' "${line//"$HERE"\//}"
-      done
+      done |
+      sed -E 's/Bearer[[:blank:]]+[^[:space:]]+/Bearer REDACTED/g; s/[A-Za-z0-9_-]{32,}/REDACTED/g'
     fail=1
   fi
 }
