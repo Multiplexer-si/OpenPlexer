@@ -71,7 +71,7 @@ Run a PR's journeys at the PR head. When main moved after CI ran, also run them 
 
 - `head.txt` records the checked SHA.
 - `summary.txt` records `<name> exit=<n>` for each command and `FAIL` for unexpected results or blocked prerequisites. Check uses `make-check`. Worker records each stage separately.
-- `<name>.log` holds command output or one `ok` or `FAIL` line per helper step. Evidence must never contain a token, a join code or link, or the contents of `config.json` or `state.json`. Keep credentials in temporary files. Never trace commands with secrets.
+- `<name>.log` holds command output or an `ok` or `FAIL` line per helper step. After `FAIL`, helpers show up to 20 indented lines of output with paths shortened, join codes removed and bearer values redacted. Evidence must never contain a token, a join code or link, or the contents of `config.json` or `state.json`. Keep credentials in temporary files. Never trace commands with secrets.
 - Quote the failing line and the exit code. A failure proves a defect only when the output shows the expected disagreement.
 - For changes under `spec/` or `tools/extract`, run `extract` and `spec-ajv` as well as `make check`. CI lacks the reference.
 - Prove a check can fail. Change one file in a disposable copy, rerun the check, quote the failure and revert the edit.

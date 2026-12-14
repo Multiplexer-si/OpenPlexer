@@ -27,9 +27,9 @@ V=$ROOT/bin/openplexer-verify
 EX=$ROOT/spec/policy/v1/examples
 FILES=$HERE/gate-files.cjs
 
-# step <exit> <pattern> <command>... Never echo the response, even on failure.
+# step <exit> <pattern> <command>... Show up to 20 redacted lines on failure.
 step() {
-  local want=$1 pattern=$2 rc label
+  local want=$1 pattern=$2 rc label line
   shift 2
   label=$*
   label=${label//"$T"/\$T}
@@ -47,6 +47,12 @@ step() {
     printf 'ok   exit=%s  %.180s\n' "$rc" "$label"
   else
     printf 'FAIL exit=%s want=%s pattern=/%s/  %.180s\n' "$rc" "$want" "$pattern" "$label"
+    sed -E 's|/join/[A-Za-z0-9_-]{43}|/join/REDACTED|g; s/Bearer[[:blank:]]+[^[:space:]]+/Bearer REDACTED/g; 20q' "$T/result" |
+      while IFS= read -r line || [ -n "$line" ]; do
+        line=${line//"$T"/\$T}
+        line=${line//"$ROOT"\//}
+        printf '    %s\n' "${line//"$HERE"\//}"
+      done
     fail=1
   fi
 }
