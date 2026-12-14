@@ -40,6 +40,13 @@ The runner and each shell helper start again with a known environment. They keep
 
 They remove all other variables and exported functions. Each run has a separate worktree, temporary directories and fake `HOME`. Go compiles into the run's temporary directory. The runner uses `$GOMODCACHE` if set. Otherwise, it uses `pkg/mod` under the first `$GOPATH` entry if that entry is an absolute path. The fallback is `~/go/pkg/mod` under your original home. Go downloads missing modules into that cache. The run ignores settings saved with `go env -w`.
 
+The reset has limits.
+
+- Bash reads `BASH_ENV`, `SHELLOPTS`, `BASHOPTS` and exported functions before it runs the first line of a script. The reset cannot undo what they do to that first shell. Start the runner without exporting these settings or functions.
+- The run trusts every kept variable as you set it. That includes `PATH` and each program on it.
+- The scripts mark a reset environment with `VERIFY_SKILL_ENV=clean`. Never set that variable yourself. Exporting it with the value `clean` skips the reset.
+- The reset needs an `env` that supports `-0` and `-u`. If `env -0` prints nothing, the script stops with exit 2.
+
 The Go hub journeys choose free loopback ports. Runs can go side by side except for `worker`. Give concurrent runs separate evidence directories.
 
 - `GO_BIN` puts the directory containing Go first on `PATH`. It defaults to `$HOME/.cache/pre-commit/repo6zv8u7zh/golangenv-default/.go/bin`. If the directory is missing, the runner uses Go on `PATH`. It sets `GOTOOLCHAIN=local`.
@@ -80,8 +87,8 @@ Run a PR's journeys at the PR head. When main moved after CI ran, also run them 
 ## Evidence
 
 - `head.txt` records the checked SHA.
-- `summary.txt` records `<name> exit=<n>` for each command and `FAIL` for unexpected results or blocked prerequisites. Check uses `make-check`. Worker records each stage separately.
-- `<name>.log` holds command output or an `ok` or `FAIL` line per helper step. After `FAIL`, helpers show up to 20 indented lines of output with paths shortened. They redact bearer values and runs of 32 or more characters from `[A-Za-z0-9+/_=-]`, including standard Base64, tokens and join codes. No step prints a fetched body or a file that can hold a secret. Never share credentials, join links or the contents of `config.json` or `state.json`. Keep credentials in temporary files. Never trace commands with secrets.
+- `summary.txt` records `<name> exit=<n>` for each command and `FAIL` for unexpected results or blocked prerequisites. Check uses `make-check`. Worker records each stage separately. A run passed only if it exits 0, `head.txt` holds the SHA you meant, and `summary.txt` has an `exit=0` line for every journey you asked for, including each stage of a group or Worker run. An exit code alone proves nothing. With an inherited `SHELLOPTS=noexec`, Bash runs no line of the script, exits 0 and writes no evidence.
+- `<name>.log` holds command output or an `ok` or `FAIL` line per helper step. After `FAIL`, helpers show up to 20 indented lines of output with paths shortened. They redact bearer values and runs of 32 or more characters from `[A-Za-z0-9+/_=-]`, including standard Base64, tokens and join codes. Helpers never print the member token, the join link, a home's `config.json`, the hub's `state.json`, or a body fetched from the hub. They use `grep -q` or `grep -c` for matches and counts. They discard error text from `jq -e` shape checks and curl requests. `gate-files.cjs` changes a copy of the policy without quoting it in errors. `hub` checks the shape of the fetched key set and policy first, and stops if a check fails. When a failed step shows the product's own output, it appears as printed, subject to the limits and redaction above. Never share credentials, join links or the contents of `config.json` or `state.json`. Keep credentials in temporary files. Never trace commands with secrets.
 - Read `make-check.log` and `worker-*.log` before sharing them because they hold raw output from the project's tests and a failing test can print a credential it minted for its temporary hub.
 - Quote the failing line and the exit code. A failure proves a defect only when the output shows the expected disagreement.
 - For changes under `spec/` or `tools/extract`, run `extract` and `spec-ajv` as well as `make check`. CI lacks the reference.
@@ -89,7 +96,7 @@ Run a PR's journeys at the PR head. When main moved after CI ran, also run them 
 
 ## Cleanup
 
-Cleanup runs on exit and on INT, TERM, HUP or QUIT. It ignores further signals. Each helper sends TERM to every background job and sends KILL to any still running after five seconds. The helpers remove their temporary directories. The runner removes its worktree and temporary directory. If a directory remains or Git still records the worktree, the run reports the problem and exits 2. If Git still lists the removed worktree, run `git worktree prune`. Cleanup never deletes `$EVIDENCE`.
+Cleanup runs on exit and on INT, TERM, HUP or QUIT. It ignores further signals. Each helper sends TERM to every background job and sends KILL to any still running after five seconds. The helpers remove their temporary directories. The runner removes its worktree and temporary directory. After any attempt to add a worktree, cleanup asks Git to remove it. If removal fails, the runner warns and exits 2 when the add succeeded, the tree still exists on disk or Git still lists it. This warning takes priority even if the temporary directory also remains. Run `git worktree prune` in your repository after that warning. Otherwise, a remaining temporary directory gets its own message and exit 2. Cleanup never deletes `$EVIDENCE`.
 
 After a hard kill, use `git worktree list | grep openplexer-verify`. Confirm the path belongs to the interrupted run before using `git worktree remove --force <path>`.
 
@@ -107,7 +114,8 @@ Run these from the skill directory. The six binary helpers also work on any chec
 - `env.sh` is internal. Both `verify.sh` and `common.sh` source it to set the environment.
 - `source ./common.sh <repo-root>` is internal to those helpers. They set `HERE` to the skill directory first. It owns isolation, cleanup and `step <exit> <pattern> <command>...`.
 - `node gate-files.cjs flip <file> <key>` changes the JWS signature in a temporary copy.
-- `node gate-files.cjs deny <file> <regex>` prints `true` for a single JSON document that denies a `PreToolUse` call with a matching reason. Otherwise it prints `false`.
+- `node gate-files.cjs deny <file> <regex>` prints `true` when the file is strict UTF-8 without a byte order mark and `JSON.parse` reads it as one document that denies a `PreToolUse` call with a matching reason. Otherwise it prints `false`. Like `JSON.parse`, it keeps the last of two equal keys.
 - `node gate-files.cjs age <file> <hours> [key]` ages `confirmed_at` by default. Team selects `hub_confirmed_at`.
 - `node gate-files.cjs log <file>` checks links and prints action names.
+- A `gate-files.cjs` error names the operation and never quotes the file.
 - `node spec-ajv.cjs <repo-root> <node_modules>` checks the contracts with ajv 8.
