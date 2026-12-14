@@ -30,11 +30,12 @@ cleanup() {
   rm -rf "$T" 2>/dev/null || { chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T" 2>/dev/null; }
   if [ "$stale" = yes ]; then
     echo "git could not remove the worktree $WT and may still record it; run: git worktree prune" >&2
-    exit 2
-  elif [ -e "$T" ]; then
+  fi
+  if [ -e "$T" ]; then
     echo "could not remove $T" >&2
     exit 2
   fi
+  if [ "$stale" = yes ]; then exit 2; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
