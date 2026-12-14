@@ -39,7 +39,7 @@ Each run has a separate worktree, temporary directories and fake `HOME`. Go comp
 
 ## Doctor
 
-Run `verify.sh <ref> doctor` first and whenever a result looks wrong. Missing Go, Node, Git, curl or jq gives `FAIL doctor` in `summary.txt` and a nonzero exit. Git is required even to create the worktree.
+Run `verify.sh <ref> doctor` first and whenever a result looks wrong. Doctor looks up `make` and checks the versions of Go, Node, Git, curl and jq. A missing tool or failed version command gives `FAIL doctor` in `summary.txt` and a nonzero exit. Git is required even to create the worktree.
 
 Read `doctor.log` for versions, reference problems by journey, the extractor pin and the state of `127.0.0.1:8787`. Reference and port issues are advisory here. An unknown port state means the probe could not confirm availability. Worker requires a free port.
 

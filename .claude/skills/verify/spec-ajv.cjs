@@ -3,7 +3,7 @@
 // Usage: node spec-ajv.cjs <repo-root> <node_modules containing ajv 8>
 const fs = require("fs"), path = require("path");
 const [root, mods] = process.argv.slice(2);
-const Ajv2020 = require(path.join(mods, "ajv/dist/2020")).default;
+const Ajv2020 = require(path.resolve(mods, "ajv/dist/2020")).default;
 const ajv = new Ajv2020({ strict: false, allErrors: true, validateFormats: false });
 const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
 const files = walk(path.join(root, "spec")).filter((f) => f.endsWith(".json"));

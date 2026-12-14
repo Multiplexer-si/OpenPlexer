@@ -98,13 +98,13 @@ port_status() {
 }
 doctor() {
   local tool missing= j why issues= port
-  for tool in go node git curl jq; do
+  for tool in go node git curl jq make; do
     if ! command -v "$tool" >/dev/null; then
       missing="$missing $tool"
     elif [ "$tool" = go ]; then
-      go version
-    else
-      "$tool" --version
+      go version || missing="$missing $tool"
+    elif [ "$tool" != make ]; then
+      "$tool" --version || missing="$missing $tool"
     fi
   done
   for j in extract inventory spec-ajv; do
@@ -161,7 +161,7 @@ drive() {
         extract) run extract "$REFERENCE/node_modules/.bin/tsx" tools/extract/main.ts check --reference "$REFERENCE";;
         inventory) run inventory go run ./tools/checkinventory -reference "$REFERENCE";;
       esac;;
-    *) report "unknown journey $j"; fail=1;;
+    *) failure "$j" "unknown journey";;
   esac
 }
 for journey in "$@"; do drive "$journey"; done
