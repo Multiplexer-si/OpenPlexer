@@ -16,6 +16,7 @@ hook() {
 # denied <agent> <call> <regex>: the hook exits 0 and prints exactly one strict JSON document that denies for that reason.
 denied() {
   hook "$1" pre-tool "$2" > "$T/hook.out" || return
+  test ! -s "$T/hook.err" || return
   node "$FILES" deny "$T/hook.out" "$3"
 }
 call() { printf '{"session_id":"ses-1","hook_event_name":"PreToolUse","tool_name":"%s","cwd":"%s","tool_input":%s}' "$1" "$2" "$3"; }
