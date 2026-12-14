@@ -11,7 +11,7 @@ add_member() { "$HUBBIN" add-member -data-dir "$D" -id mem-ana > "$T/ana.token";
 step 0 '^$' add_member
 step 0 '^$' grep -Eq '^[A-Za-z0-9_-]{43}$' "$T/ana.token"
 jq '.repos=["api"]' "$minimal" > "$T/b.json" || exit 1
-step 1 '.' "$HUBBIN" publish-policy -data-dir "$D" -project prj-shop -file "$minimal"
+step 1 'bundle must target project "prj-shop" and its repository "api"' "$HUBBIN" publish-policy -data-dir "$D" -project prj-shop -file "$minimal"
 step 0 '^$' "$HUBBIN" publish-policy -data-dir "$D" -project prj-shop -file "$T/b.json"
 step 0 '^$' "$HUBBIN" publish-policy -data-dir "$D" -project prj-shop -file "$T/b.json"
 [ "$fail" = 0 ] || exit 1
@@ -28,6 +28,11 @@ step 0 '^401$' curl --noproxy 127.0.0.1 -sS -o /dev/null -w '%{http_code}\n' "$u
 step 0 '^$' authenticated -f -D "$T/headers" -o "$T/signed.json"
 step 0 '^$' grep -Eiq '^OpenPlexer-Policy-Version: 1[[:space:]]*$' "$T/headers"
 step 0 '"project_id":"prj-shop".*"signature":"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}"' cat "$T/signed.json"
+step 0 '^$' "$B" --home "$T/off" configure --keys "$T/jwks.json" --member mem-ana
+cp "$T/signed.json" "$T/forged.json" || exit 1
+node "$FILES" flip "$T/forged.json" signature || exit 1
+step 1 'the signature does not verify under the key' "$B" --home "$T/off" policy load "$T/forged.json"
+step 0 '^policy: verified$' "$B" --home "$T/off" policy load "$T/signed.json"
 step 0 '^mem-ana  role member  policy v1 ' "$HUBBIN" members -data-dir "$D"
 A=$T/audit
 step 0 '^$' "$HUBBIN" export-audit -data-dir "$D" -out "$A"

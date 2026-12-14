@@ -32,8 +32,8 @@ step 1 'cannot lock the Room cursor' "$OP" --home "$H" daemon --quiet
 step 0 '^$' "$OP" --home "$H" room post < "$ROOT/spec/room/v1/examples/room-event/status.json"
 waitfor grep -q 'Adding the discount field to the cart total' "$D/state.json"
 step 0 '^[1-9]' grep -c 'Adding the discount field to the cart total' "$D/state.json"
-waitfor grep -q last_seq "$H/room-cursor.json"
-step 0 '"last_seq"' cat "$H/room-cursor.json"
+waitfor grep -q '"last_seq": [1-9]' "$H/room-cursor.json"
+step 0 '"last_seq": [1-9]' cat "$H/room-cursor.json"
 step 0 '^$' stop_process "$dpid"
 dpid=
 step 0 '^$' test ! -e "$H/daemon.pid"
@@ -43,7 +43,7 @@ step 0 '^$' test ! -s "$T/daemon.err"
 printf '%s\n' '#!/bin/sh' 'echo "Could not find service"' 'exit 1' > "$T/managers/launchctl"
 printf '%s\n' '#!/bin/sh' 'echo "LoadState=not-found"' 'exit 1' > "$T/managers/systemctl"
 chmod +x "$T/managers/"* || exit 1
-step 0 '^service: ' env PATH="$T/managers" "$OP" service status --home "$H"
+step 0 '^service: missing$' env PATH="$T/managers" "$OP" service status --home "$H"
 
 create_invite() {
   "$HUBBIN" invite create -data-dir "$D" -origin "$O" -project prj-shop -member mem-new \
@@ -53,8 +53,8 @@ step 0 '^$' create_invite
 step 0 '^$' grep -Eq '^http://127\.0\.0\.1:[0-9]+/join/[A-Za-z0-9_-]{43}#fp=[0-9a-f]{64}$' "$T/link"
 step 0 '^Project prj-shop, member mem-new, hub role member$' cat "$T/invite.err"
 step 0 '"member_id":"mem-new".*"state":"issued"' "$HUBBIN" invite list -data-dir "$D"
-positional() { "$OP" join "$O/join/REDACTED#fp=REDACTED"; }
-step 2 '.' positional
+positional() { "$OP" join "$O/join/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA#fp=0000000000000000000000000000000000000000000000000000000000000000"; }
+step 2 '^usage:$' positional
 step 1 '^pending_approval: [0-9a-f]{32}$' "$OP" join --link-stdin --project-root "$T/r1" < "$T/link"
 [ "$fail" = 0 ] || exit 1
 ID=$(sed -n 's/^pending_approval: \([0-9a-f]\{32\}\)$/\1/p' "$T/result")

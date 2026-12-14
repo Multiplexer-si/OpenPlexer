@@ -16,7 +16,7 @@ Run `verify.sh <ref> build team`. Expect `team exit=0` and only `ok` steps in `t
 
 ## Gotchas
 
-- HTTP is permitted only on loopback. An existing home refuses another hub, project or member.
+- HTTP is permitted only on loopback. A home with a hub URL refuses another hub, project or member. An offline home can change members or connect for the first time.
 - The default maximum policy age is five minutes. `configure --max-policy-age` accepts one minute to one hour.
 - The daemon can append `policy.confirmed` every 15 seconds. Avoid exact audit sequences.
 - Failed sync leaves the last verified policy in force. The journey ages unsigned `hub_confirmed_at` past its one-minute limit. Status and check-session exit 3. A write fails closed with exit 5.
