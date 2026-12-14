@@ -30,7 +30,7 @@ The runner fetches `origin` and checks out the ref in a detached worktree under 
 - `all` adds `spec-ajv extract inventory` to `local`.
 - Ask for `worker` by name. It runs alone on port 8787 and can take several minutes.
 
-Each run has a separate worktree, temporary directories and fake `HOME`. The Go hub journeys choose free loopback ports. Runs can go side by side except for `worker`. Give concurrent runs separate evidence directories.
+Each run has a separate worktree, temporary directories and fake `HOME`. Go compiles into the run's temporary directory. It uses the caller's module cache and downloads missing modules into that cache. The Go hub journeys choose free loopback ports. Runs can go side by side except for `worker`. Give concurrent runs separate evidence directories.
 
 - `GO_BIN` puts the directory containing Go first on `PATH`. It defaults to `$HOME/.cache/pre-commit/repo6zv8u7zh/golangenv-default/.go/bin`. If the directory is missing, the runner uses Go on `PATH`. It sets `GOTOOLCHAIN=local`.
 - `REFERENCE` points to a read-only checkout. The fallback `~/multiplexer` requires a checkout you supply. For extraction, check out `7d80045a`, install dependencies and build the packages there beforehand.

@@ -14,10 +14,12 @@ AJV_MODULES=${AJV_MODULES:-$REFERENCE/node_modules}
 case $REFERENCE in /*) ;; *) REFERENCE=$PWD/$REFERENCE;; esac
 case $AJV_MODULES in /*) ;; *) AJV_MODULES=$PWD/$AJV_MODULES;; esac
 T=$(mktemp -d "${TMPDIR:-/tmp}/openplexer-verify.XXXXXX") || exit 2
+T=$(cd "$T" && pwd -P) || exit 2
+export TMPDIR=$T
 WT=$T/tree
-added=no
+adding=no
 cleanup() {
-  if [ "$added" = yes ]; then
+  if [ "$adding" = yes ] && git -C "$HERE" worktree list --porcelain | grep -Fx "worktree $WT" >/dev/null; then
     git -C "$HERE" worktree remove --force "$WT" || exit 2
   fi
   rm -rf "$T"
@@ -55,11 +57,11 @@ if ! command -v git >/dev/null; then
   exit 1
 fi
 git -C "$HERE" fetch -q origin 2>/dev/null || report 'fetch failed, using local refs' >&2
+adding=yes
 git -C "$HERE" worktree add -q --detach "$WT" "$REF" || exit 2
-added=yes
 if command -v go >/dev/null; then
   GOMODCACHE=$(go env GOMODCACHE) || exit 2
-  GOCACHE=$(go env GOCACHE) || exit 2
+  GOCACHE=$T/go-build
   export GOMODCACHE GOCACHE
 fi
 export HOME=$T/home XDG_CONFIG_HOME=$T/home/.config
