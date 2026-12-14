@@ -6,8 +6,9 @@ REF=${1:?ref}; shift
 [ "$#" -gt 0 ] || { echo 'expected at least one journey' >&2; exit 2; }
 HERE=$(dirname "$0")
 HERE=$(cd "$HERE" && pwd -P) || exit 2
-GO_BIN=${GO_BIN:-}
-export PATH=${GO_BIN:+$GO_BIN:}$PATH GOTOOLCHAIN=local GOFLAGS=-mod=mod
+GO_BIN=${GO_BIN:-$HOME/.cache/pre-commit/repo6zv8u7zh/golangenv-default/.go/bin}
+if [ -d "$GO_BIN" ]; then export PATH="$GO_BIN:$PATH"; fi
+export GOTOOLCHAIN=local
 REFERENCE=${REFERENCE:-$HOME/multiplexer}
 if [ -n "${AJV_MODULES:-}" ]; then
   independent=yes
@@ -29,13 +30,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-EVIDENCE=${EVIDENCE:-$HOME/openplexer-verify-evidence/${REF//\//-}-${T##*.}}
+EVIDENCE=${EVIDENCE:-$HOME/openplexer-verify-evidence/${REF//\//-}-$(date +%Y%m%d-%H%M%S)}
 mkdir -p "$EVIDENCE" "$T/home" || exit 2
 EVIDENCE=$(cd "$EVIDENCE" && pwd -P) || exit 2
 echo "evidence: $EVIDENCE"
 summary=$EVIDENCE/summary.txt
 : > "$summary" || exit 2
-export HOME=$T/home XDG_CONFIG_HOME=$T/home/.config GOCACHE=$T/.gocache
 unset OPENPLEXER_HOME CLAUDE_CONFIG_DIR CODEX_HOME
 unset OPENPLEXER_BIN_DIR OPENPLEXER_REAL_SERVICE_TEST OPENPLEXER_CODEX_CANARY
 fail=0
@@ -59,9 +59,15 @@ if ! command -v git >/dev/null; then
   failure doctor 'git missing'
   exit 1
 fi
-git -C "$HERE" fetch -q origin 2>/dev/null || echo 'fetch failed, using local refs' >&2
+git -C "$HERE" fetch -q origin 2>/dev/null || report 'fetch failed, using local refs' >&2
 git -C "$HERE" worktree add -q --detach "$WT" "$REF" || exit 2
 added=yes
+if command -v go >/dev/null; then
+  GOMODCACHE=$(go env GOMODCACHE) || exit 2
+  GOCACHE=$(go env GOCACHE) || exit 2
+  export GOMODCACHE GOCACHE
+fi
+export HOME=$T/home XDG_CONFIG_HOME=$T/home/.config
 cd "$WT" || exit 2
 git rev-parse HEAD > "$EVIDENCE/head.txt" || exit 2
 
