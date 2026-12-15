@@ -285,10 +285,11 @@ function sealedFixture(reference: Reference, { name, description, keys: plan, ve
         if (v.runtimeReason) {
           const fresh = await judge(v, freshSignature, throwaway.jwks);
           if (
-            isDeepStrictEqual(judged.expected, fresh.expected) &&
-            isDeepStrictEqual(judged.informational, fresh.informational) &&
-            typeof found.informational?.reason === "string"
+            !isDeepStrictEqual(judged.expected, fresh.expected) ||
+            !isDeepStrictEqual(judged.informational, fresh.informational)
           ) {
+            problems.push(`${path}: case ${JSON.stringify(v.name)}: the result for the committed token differs from the result for a newly made token`);
+          } else if (typeof found.informational?.reason === "string") {
             judged.informational = { reason: found.informational.reason };
           }
         }
