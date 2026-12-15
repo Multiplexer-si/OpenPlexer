@@ -289,7 +289,7 @@ function sealedFixture(reference: Reference, { name, description, keys: plan, ve
             isDeepStrictEqual(judged.informational, fresh.informational) &&
             typeof found.informational?.reason === "string"
           ) {
-            judged.informational = found.informational;
+            judged.informational = { reason: found.informational.reason };
           }
         }
         expected.push(judged);
