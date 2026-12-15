@@ -6,7 +6,9 @@
 set +o posix
 if [ "${VERIFY_SKILL_ENV:-}" != clean ]; then
   drop=(-u SHELLOPTS)
+  listed=no
   while IFS= read -r -d '' pair; do
+    listed=yes
     case ${pair%%=*} in
       ''|PATH|HOME|TMPDIR|USER|LOGNAME|SHELL|TERM|GO_BIN|REFERENCE|AJV_MODULES|EVIDENCE) ;;
       GOPATH|GOMODCACHE|GOPROXY|GOPRIVATE|GONOPROXY|GONOSUMDB|GOSUMDB|SSH_AUTH_SOCK|XDG_CONFIG_HOME) ;;
@@ -15,5 +17,7 @@ if [ "${VERIFY_SKILL_ENV:-}" != clean ]; then
       *) drop+=(-u "${pair%%=*}");;
     esac
   done < <(env -0)
+  # Without the list nothing would be removed, so stop instead of running in the caller's environment.
+  [ "$listed" = yes ] || { echo 'FAIL env -0 printed nothing: the reset needs an env with -0 and -u' >&2; exit 2; }
   exec env "${drop[@]}" VERIFY_SKILL_ENV=clean LC_ALL=C "$BASH" "$0" "$@"
 fi

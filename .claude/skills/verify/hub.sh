@@ -16,23 +16,26 @@ step 0 '^$' "$HUBBIN" publish-policy -data-dir "$D" -project prj-shop -file "$T/
 step 0 '^$' "$HUBBIN" publish-policy -data-dir "$D" -project prj-shop -file "$T/b.json"
 [ "$fail" = 0 ] || exit 1
 start_hub
-public_keys() { jq -se 'length == 1 and (.[0] | keys == ["keys"] and (.keys | type == "array" and length >= 1) and all(.keys[]; (keys - ["alg","crv","kid","kty","use","x","y"]) == [] and .alg == "ES256" and .kty == "EC" and .crv == "P-256"))' "$T/jwks.json"; }
+public_keys() { jq -se 'length == 1 and (.[0] | keys == ["keys"] and (.keys | type == "array" and length >= 1) and all(.keys[]; (keys - ["alg","crv","kid","kty","use","x","y"]) == [] and .alg == "ES256" and .kty == "EC" and .crv == "P-256"))' "$T/jwks.json" 2>/dev/null; }
 step 0 '^true$' public_keys
+# No other command reads a fetched file that failed its shape check.
+[ "$fail" = 0 ] || exit 1
 url=$O/api/v1/projects/prj-shop/policy.bundle
 authenticated() {
   local token
   token=$(<"$T/ana.token")
   printf 'Authorization: Bearer %s\n' "$token" |
-    curl --noproxy 127.0.0.1 -sS --header @- "$@" "$url"
+    curl --noproxy 127.0.0.1 -s --header @- "$@" "$url" 2>/dev/null
 }
-step 0 '^401$' curl --noproxy 127.0.0.1 -sS -o /dev/null -w '%{http_code}\n' "$url"
+step 0 '^401$' curl --noproxy 127.0.0.1 -s -o /dev/null -w '%{http_code}\n' "$url"
 step 0 '^$' authenticated -f -D "$T/headers" -o "$T/signed.json"
 step 0 '^$' grep -Eiq '^OpenPlexer-Policy-Version: 1[[:space:]]*$' "$T/headers"
-signed_shape() { jq -se 'length == 1 and (.[0] | keys == ["bundle","signature","version"] and .version == 1 and .bundle.project_id == "prj-shop" and (.signature | test("^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]{86}$")))' "$T/signed.json"; }
+signed_shape() { jq -se 'length == 1 and (.[0] | keys == ["bundle","signature","version"] and .version == 1 and .bundle.project_id == "prj-shop" and (.signature | test("^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]{86}$")))' "$T/signed.json" 2>/dev/null; }
 step 0 '^true$' signed_shape
+[ "$fail" = 0 ] || exit 1
 step 0 '^$' "$B" --home "$T/off" configure --keys "$T/jwks.json" --member mem-ana
 cp "$T/signed.json" "$T/forged.json" || exit 1
-node "$FILES" flip "$T/forged.json" signature || exit 1
+step 0 '^$' node "$FILES" flip "$T/forged.json" signature
 step 1 'the signature does not verify under the key' "$B" --home "$T/off" policy load "$T/forged.json"
 step 0 '^policy: verified$' "$B" --home "$T/off" policy load "$T/signed.json"
 step 0 '^mem-ana  role member  policy v1  last check-in ' "$HUBBIN" members -data-dir "$D"
@@ -42,7 +45,7 @@ for f in checkpoint.jws export.json jwks.json; do step 0 '^$' test -s "$A/$f"; d
 # The checkpoint must cover every entry that the export holds.
 complete() {
   "$V" --export "$A/export.json" --jwks "$A/jwks.json" --checkpoint "$A/checkpoint.jws" --json |
-    jq -se --slurpfile export "$A/export.json" '($export[0].entries | length) as $n | $n >= 1 and length == 1 and (.[0] | .ok == true and .entries == $n and .checkpoint_entries == $n and .completeness == "through_checkpoint")'
+    jq -se --slurpfile export "$A/export.json" '($export[0].entries | length) as $n | $n >= 1 and length == 1 and (.[0] | .ok == true and .entries == $n and .checkpoint_entries == $n and .completeness == "through_checkpoint")' 2>/dev/null
 }
 step 0 '^true$' complete
 sed 's/"flagged":false/"flagged":true/' "$A/export.json" > "$T/tampered.json" || exit 1
