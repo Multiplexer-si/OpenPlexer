@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { asCommitted, explain, render, type Files, type Json, type SealedFiles } from "../output.ts";
 import type { Reference } from "../reference.ts";
 import { base64url, newSigner, type Signer } from "../signing.ts";
@@ -24,6 +25,8 @@ type KeyPlan = Record<string, { kid: string; jwk?: Record<string, Json>; inKeySe
 interface Vector {
   name: string;
   why: string;
+  /** The runtime words the failure reason. `check` compares the committed and fresh tokens' results on this runtime. */
+  runtimeReason?: boolean;
   /** The first two parts of the result do not depend on the keys. Only the signature part does. */
   build(keys: Keys): Promise<string>;
 }
@@ -189,6 +192,7 @@ function selectionVectors(reference: Reference): Vector[] {
     {
       name: "a key whose key_ops holds verify and sign does not verify",
       why: "The key is the only candidate, but a candidate whose `key_ops` holds an operation other than `verify` fails.",
+      runtimeReason: true,
       build: by("verifyAndSign", "hk_ops_mixed"),
     },
     {
@@ -201,10 +205,11 @@ function selectionVectors(reference: Reference): Vector[] {
 
 const unsigned = (jws: string): string => jws.split(".").slice(0, 2).join(".");
 
-async function makeKeys(reference: Reference, plan: KeyPlan): Promise<Keys> {
+async function makeKeys(reference: Reference, plan: KeyPlan): Promise<{ keys: Keys; jwks: Json }> {
   const keys: Keys = {};
   for (const [name, { kid, jwk }] of Object.entries(plan)) keys[name] = await newSigner(reference, kid, jwk);
-  return keys;
+  const jwks = { keys: Object.entries(plan).filter(([, key]) => key.inKeySet).map(([key]) => keys[key]!.publicJwk) };
+  return { keys, jwks };
 }
 
 interface SealedFixture {
@@ -251,8 +256,7 @@ function sealedFixture(reference: Reference, { name, description, keys: plan, ve
   return {
     paths: [path],
     async create(): Promise<Files> {
-      const keys = await makeKeys(reference, plan);
-      const jwks = { keys: Object.entries(plan).filter(([, key]) => key.inKeySet).map(([key]) => keys[key]!.publicJwk) };
+      const { keys, jwks } = await makeKeys(reference, plan);
       const cases: Case[] = [];
       for (const v of all) cases.push(await judge(v, await v.build(keys), jwks));
       return new Map([[path, render(document(jwks, cases) as unknown as Json)]]);
@@ -273,10 +277,23 @@ function sealedFixture(reference: Reference, { name, description, keys: plan, ve
           continue;
         }
         const signature = (found.input as { signature: string }).signature;
-        if (unsigned(signature) !== unsigned(await v.build(throwaway))) {
+        const freshSignature = await v.build(throwaway.keys);
+        if (unsigned(signature) !== unsigned(freshSignature)) {
           problems.push(`${path}: case ${JSON.stringify(v.name)}: the header or the payload differs from the generator; run generate --new-signatures`);
         }
-        expected.push(await judge(v, signature, jwks));
+        const judged = await judge(v, signature, jwks);
+        if (v.runtimeReason) {
+          const fresh = await judge(v, freshSignature, throwaway.jwks);
+          if (
+            !isDeepStrictEqual(judged.expected, fresh.expected) ||
+            !isDeepStrictEqual(judged.informational, fresh.informational)
+          ) {
+            problems.push(`${path}: case ${JSON.stringify(v.name)}: the result for the committed token differs from the result for a newly made token`);
+          } else if (typeof found.informational?.reason === "string") {
+            judged.informational = { reason: found.informational.reason };
+          }
+        }
+        expected.push(judged);
       }
       for (const name of byName.keys()) {
         if (!all.some((v) => v.name === name)) problems.push(`${path}: case ${JSON.stringify(name)}: not produced by the generator`);
